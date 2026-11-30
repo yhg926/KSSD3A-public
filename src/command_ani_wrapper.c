@@ -74,6 +74,7 @@ enum
 static struct argp_option opt_ani[] =
 	{
 		{0, 0, 0, 0, "Input sketches and auto-ANI lists:", ANI_GROUP_INPUT},
+		{"--estimate-snps", 0, 0, OPTION_DOC, "Estimate SNP differences between two FASTQs or evidence sketches. For paired ends, see ani --estimate-snps --help (--ref-mate, --query-mate).", ANI_GROUP_INPUT},
 		{"ref", 'r', "<SKETCH>", 0, "Reference sketch directory.", ANI_GROUP_INPUT},
 		{"query", 'q', "<SKETCH|FASTA|FASTQ[.gz]>", 0, "Query sketch directory or sequence file.", ANI_GROUP_INPUT},
 		{"qraw", 'x', "<SKETCH|FASTA|FASTQ[.gz]>", 0, "Raw-read query sketch directory or sequence file; enables naive ANI mode.", ANI_GROUP_INPUT},

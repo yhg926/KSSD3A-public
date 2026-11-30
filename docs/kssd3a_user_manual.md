@@ -62,8 +62,10 @@ or repeated analyses.
 
 ## 2. Installation And Build
 
-The tested build path is Linux with GCC (OpenMP), GNU Make, and zlib development
-headers. Python 3 is needed for tests/tutorial checks, not normal CLI use.
+The tested build path is Linux with GCC (OpenMP), a C++17 compiler, GNU Make,
+and the zlib and Boost development headers. Python 3 is needed for
+tests/tutorial checks, not normal CLI use. Install with `make install` to
+include native SNP helpers; copying only `bin/kssd3a` omits these helpers.
 Bash completion requires Bash 4 or newer. See [quickstart](quickstart.md).
 
 Build from source:
@@ -805,6 +807,36 @@ You can also use direct sequence input for a single query:
 kssd3a ani -r ref_read_sketches --qraw query_reads.fastq.gz \
   -f0.2 -n0.9 -p8 -o reads_to_reads.tsv
 ```
+
+#### Estimating SNP Differences From Reads (Experimental)
+
+For a single pair, compare FASTQ files directly. For repeated comparisons,
+save the evidence for each sample once. These paths use the same estimator.
+
+```bash
+kssd3a ani --estimate-snps -f4 -r A.fq.gz --qraw B.fq.gz
+kssd3a sketch --snp-evidence -f4 --asone -o sample_A A_R1.fq.gz A_R2.fq.gz
+kssd3a sketch --snp-evidence -f4 --asone -o sample_B B_R1.fq.gz B_R2.fq.gz
+kssd3a ani --estimate-snps -r sample_A -q sample_B
+```
+
+For paired-end direct input, put `--ref-mate` after `-r` and
+`--query-mate` after `--qraw`. The input must include FASTQ qualities.
+Use matching folds: `-f4` (default) or `-f0` (denser, more memory).
+Evidence is collected before ordinary sketch filtering; no separate QC
+flag is required. An ordinary sketch without evidence cannot be used here.
+
+The result is one tab-separated row. `estimated_snps` is the estimated
+number of differences, not a list of called loci. On the global route,
+`effective_shared_ctx_est` is an estimated comparable length in
+base-equivalents, and `snp_distance` is the SNP count divided by that
+length. With retained context counts A and B and intersection C, the
+length is 2^fold x A x B / C. It is not the number of aligned or callable
+genome positions. On local and phase routes a SNP count can be available
+without a matched length; the rate is then `NA`. No shared evidence
+does not mean zero differences. `co_distance` instead reports the fraction
+of shared global contexts with differing objects; `co_ani_proxy` is its
+complement, not a validated whole-genome ANI.
 
 ### 6.5 Positional Auto ANI
 

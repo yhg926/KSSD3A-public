@@ -44,8 +44,10 @@ GEN_OBJS := $(patsubst $(SRCDIR)/%.c,$(OBJDIR)/%.o,$(GEN_SRCS))
 OBJS := $(GEN_OBJS) $(KLIB_OBJS) $(KLIB_LIB_OBJS)
 DEPS := $(OBJS:.o=.d)
 
-$(TARGET): $(OBJS) | $(BINDIR)
-	$(CC) $(KSSD_CFLAGS) $(LDFLAGS) $^ -o $@ $(LDLIBS)
+include $(SRCDIR)/snp/native.mk
+
+$(TARGET): $(OBJS) $(OBJDIR)/snp/cli.o | $(BINDIR) $(SNP_STAGES)
+	$(CXX) $(OMPFLAGS) $(LDFLAGS) $^ -o $@ $(LDLIBS)
 
 $(OBJDIR)/kssd3.o $(OBJDIR)/global_wrapper.o: $(OBJDIR)/build_version.h
 
@@ -65,10 +67,13 @@ $(OBJDIR)/%.o: klib/%.c | $(OBJDIR)
 
 clean:
 	rm -f $(TARGET) $(OBJS) $(DEPS)
+	$(RM) -r $(OBJDIR)/snp $(BINDIR)/snp
 
-install:
+install: all
 	install -d $(DESTDIR)$(PREFIX)/bin
 	install -m 755 $(TARGET) $(DESTDIR)$(PREFIX)/bin/$(PRONAME)
+	install -d $(DESTDIR)$(PREFIX)/libexec/kssd3a
+	install -m 755 $(SNP_STAGES) $(DESTDIR)$(PREFIX)/libexec/kssd3a/
 	@echo "Installed $(PRONAME) to $(PREFIX)/bin"
 
 install_completion:
@@ -78,6 +83,7 @@ install_completion:
 
 uninstall:
 	rm -f $(DESTDIR)$(PREFIX)/bin/$(PRONAME)
+	rm -f $(addprefix $(DESTDIR)$(PREFIX)/libexec/kssd3a/,$(notdir $(SNP_STAGES)))
 	@echo "Removed $(PRONAME) from $(PREFIX)/bin"
 
 install_env:
@@ -91,6 +97,7 @@ test-smoke: all
 	"$(ROOT)/tests/smoke_main.sh"
 
 test-cli: test-smoke
+	python3 "$(ROOT)/tests/test_snp_evidence.py" "$(TARGET)"
 	python3 "$(ROOT)/tests/test_unique_context.py" "$(TARGET)"
 	python3 "$(ROOT)/tests/test_release_assets.py"
 	python3 "$(ROOT)/tests/test_cli_usability.py" "$(TARGET)"

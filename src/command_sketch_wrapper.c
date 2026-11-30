@@ -81,6 +81,7 @@ enum
 static struct argp_option opt_sketch[] =
     {
         {0, 0, 0, 0, "Input, output, and execution:", SKETCH_GROUP_IO},
+        {"--snp-evidence", 0, 0, OPTION_DOC, "Save read evidence for pairwise SNP estimation. See sketch --snp-evidence --help.", SKETCH_GROUP_IO},
         {"list", 'l', "FILE", 0, "File containing input sequence paths.", SKETCH_GROUP_IO},
         {"outdir", 'o', "<path>", 0, "Output directory for result files.", SKETCH_GROUP_IO},
         {"pipecmd", 'P', "<cmd>", 0, "Stream each input through command; '{}' replaces the path.", SKETCH_GROUP_IO},

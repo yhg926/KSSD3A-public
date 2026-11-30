@@ -1,5 +1,17 @@
 # Changelog
 
+## 3.3.0-rc.1 (Pre-release)
+
+- Add experimental read-to-read SNP estimation on Linux. Run
+  `ani --estimate-snps` directly on FASTQ or save reusable evidence with
+  `sketch --snp-evidence`. Both accept folds 0 and 4; fold 4 is the default.
+- Report the estimated SNP count and, on the global comparison route, an
+  effective comparable length and SNPs per estimated comparable base.
+  An unsupported rate or a comparison without shared evidence is `NA`, not zero.
+- Native helpers build from source and are installed by `make install`.
+  The build additionally requires a C++17 compiler and Boost headers.
+  Existing ANI and sketch defaults are unchanged.
+
 ## 3.2.0-rc.1 (Pre-release)
 
 - Add opt-in native `ani --unique-ctx` for read-to-reference Naive ANI. Use

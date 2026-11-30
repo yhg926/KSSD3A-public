@@ -771,8 +771,16 @@ uint32_t get_sketching_id(uint32_t hclen, uint32_t holen, uint32_t iolen, uint32
     return GET_SKETCHING_ID(hclen, holen, iolen, drfold, FILTER);
 }
 
+/* Only set in the internal evidence-producing child process. */
+static FILE *snp_sink;
+extern int kssd_snp_forward_reads;
+
 void compute_sketch(sketch_opt_t *sketch_opt_val, infile_tab_t *infile_stat)
 {
+    if (kssd_snp_forward_reads) {
+        snp_sink = fdopen(3, "wb");
+        if (!snp_sink) err(2, "open SNP evidence stream");
+    }
     if (!sketch_opt_val->position)
         remove_sketch_positions(sketch_opt_val->outdir);
     if (sketch_opt_val->split_mfa)
@@ -781,11 +789,15 @@ void compute_sketch(sketch_opt_t *sketch_opt_val, infile_tab_t *infile_stat)
         return;
     }
     // Decide mode based on #files vs. threads
-    if ((!sketch_opt_val->asone) && infile_stat->infile_num >= sketch_opt_val->p)         // Mode-A: per-file parallel
+    if (!snp_sink && (!sketch_opt_val->asone) && infile_stat->infile_num >= sketch_opt_val->p)
         sketch_many_files_in_parallel(sketch_opt_val, infile_stat, 1024);
     else         // Mode-B: in-file parallel
         sketch_few_files_with_intrafile_parallel(sketch_opt_val, infile_stat, 4096);
 
+    if (snp_sink) {
+        if (fclose(snp_sink)) err(2, "close SNP evidence stream");
+        snp_sink = NULL;
+    }
     return;
 
 };
@@ -4616,6 +4628,14 @@ static void collect_gz_into_vectors(const char *path, const char *pipecmd, int n
     do{
         ret = kseq_read(seq);
         if (ret >= 0){
+            if (snp_sink) {
+                size_t n = seq->seq.l;
+                if (!n || seq->qual.l != n)
+                    errx(2, "SNP evidence requires FASTQ qualities: %s", path);
+                if (fputs("@r\n", snp_sink) == EOF || fwrite(seq->seq.s, 1, n, snp_sink) != n ||
+                    fputs("\n+\n", snp_sink) == EOF || fwrite(seq->qual.s, 1, n, snp_sink) != n ||
+                    fputc('\n', snp_sink) == EOF) err(2, "write SNP evidence stream");
+            }
             if (asm_lengths && asm_n && asm_cap)
                 append_asm_length(asm_lengths, asm_n, asm_cap, (uint64_t)seq->seq.l);
             char *buf = (char*)malloc(seq->seq.l + 1);
@@ -4639,6 +4659,12 @@ static void collect_gz_into_vectors(const char *path, const char *pipecmd, int n
             rcnt=0;
         }
     } while (ret >= 0);
+    if (snp_sink) {
+        int status;
+        gzerror(in, &status);
+        if (ret != -1 || (status != Z_OK && status != Z_STREAM_END))
+            errx(2, "truncated FASTQ: %s", path);
+    }
     free(R);
     kseq_destroy(seq);
     close_sketch_stream(&stream);
@@ -5169,7 +5195,7 @@ static inline void collect_one_file_into_vectors(
     const char *path, int nth, sketch_opt_t *opt, u64vec *V_thr, int BATCH_READS,
     uint64_t **asm_lengths, size_t *asm_n, size_t *asm_cap)
 {
-    if (uses_stream_input(opt, path) || isCompressfile((char*)path) || isOK_fmt_infile((char*)path, fasta_fmt, FAS_FMT_SZ)) {
+    if (snp_sink || uses_stream_input(opt, path) || isCompressfile((char*)path) || isOK_fmt_infile((char*)path, fasta_fmt, FAS_FMT_SZ)) {
         const int nth = (opt->p > 0 ? opt->p : 1);
         collect_gz_into_vectors(path, opt->pipecmd, nth, nth, V_thr,
                                 ctxmask, tupmask, Bitslen.obj, klen, BATCH_READS,
@@ -5588,7 +5614,7 @@ static void sketch_few_files_with_intrafile_parallel(sketch_opt_t *opt, infile_t
         for (int t=0;t<nth;++t) v_init(&V_thr[t], 1u<<15);
 
         // 1) collect (mmap for plain; kseq for .gz)
-        if (uses_stream_input(opt, path) || isCompressfile((char*)path) || isOK_fmt_infile((char*)path, fasta_fmt, FAS_FMT_SZ))
+        if (snp_sink || uses_stream_input(opt, path) || isCompressfile((char*)path) || isOK_fmt_infile((char*)path, fasta_fmt, FAS_FMT_SZ))
             collect_gz_into_vectors(path, opt->pipecmd, nth, opt->p, V_thr, ctxmask, tupmask, Bitslen.obj, klen, BATCH_READS,
                                     NULL, NULL, NULL);
         else // collect_plain_mmap_into_vectors() only for plain FASTQ not fast

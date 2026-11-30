@@ -9,8 +9,24 @@ const char *argp_program_version = "KSSD3A " KSSD_VERSION " (source " KSSD_SOURC
 const char *argp_program_bug_address = "yhg926@gmail.com";
 //argp_err_exit_status = 1;
 
+extern int kssd_snp_command(int argc, char **argv);
+int kssd_snp_forward_reads;
+
 int main(int argc, char** argv)
 {
+  if (argc > 2 && !strcmp(argv[1], "--internal-snp-stream") && !strcmp(argv[2], "sketch")) {
+    kssd_snp_forward_reads = 1;
+    memmove(argv+1, argv+2, (size_t)(argc-1)*sizeof(*argv));
+    --argc;
+  }
+  if (argc > 2) {
+    const char *flag = !strcmp(argv[1], "ani") ? "--estimate-snps" :
+                       !strcmp(argv[1], "sketch") ? "--snp-evidence" : NULL;
+    for (int i = 2; flag && i < argc; ++i) {
+      if (!strcmp(argv[i], "--")) break;
+      if (!strcmp(argv[i], flag)) return kssd_snp_command(argc, argv);
+    }
+  }
 	
   setvbuf(stdout, (char *)NULL, _IOLBF, 0);
   setvbuf(stderr, (char *)NULL, _IOLBF, 0);

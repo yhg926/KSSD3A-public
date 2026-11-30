@@ -11,13 +11,16 @@ systems, or private maintenance scripts.
 
 Third-party components distributed in this repository:
 
-- klib headers and source files under klib/
+- klib headers and source files under klib/ and src/snp/vendor/klib/
   Copyright (c) Attractive Chaos
   Licensed under the MIT License, as stated in the file headers.
 
 - xxHash files under src/xxhash.h and src/xxh_x86dispatch.*
   Copyright (C) Yann Collet
   Licensed under the BSD 2-Clause License, as stated in the file headers.
+
+- Edlib under src/snp/vendor/edlib/
+  Licensed under the MIT License; see src/snp/vendor/edlib/LICENSE.
 
 - MurmurHash3 files under src/MurmurHash3.*
   Written by Austin Appleby and placed in the public domain, as stated in the

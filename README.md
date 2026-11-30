@@ -12,8 +12,10 @@ distance matrices, and representative selection from assemblies or reads.
 
 ## Build And Try
 
-The tested build is Linux with GCC/OpenMP, GNU Make, and zlib development
-headers. Python 3 is needed for the tests and tutorial checks.
+The tested build is Linux with GCC/OpenMP, a C++17 compiler, GNU Make, zlib
+development headers and Boost headers (Debian/Ubuntu: `libboost-dev`).
+Python 3 is needed for the tests and tutorial checks. Use `make install` to
+install both the CLI and its native SNP helpers.
 
 ```bash
 make -j2
