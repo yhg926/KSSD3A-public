@@ -694,6 +694,9 @@ static void print_kmer_count_filter_result(const sketch_opt_t *opt, const char *
     if (leading_newline)
         fputc('\n', stderr);
 
+    if (opt->reads_qc_ordered)
+        fprintf(stderr, "--readsQC-ordered for %s: lower -> conflict removal -> upper\n", name);
+
     if (result->used_reads_qc) {
         fprintf(stderr, "--readsQC count range for %s: mode=%u lower=%u upper=%u",
                 name, result->reads_qc_mode, result->effective_cutoff,
@@ -753,8 +756,16 @@ static inline kmer_count_filter_result_t apply_kmer_count_filters(SortedKV_Array
     if (opt->ncap > 0 && cutoff > (uint32_t)opt->ncap)
         cutoff = (uint32_t)opt->ncap;
 
-    if (cutoff > 1 || upper)
+    if (opt->reads_qc_ordered) {
+        // An overabundant alternative must still invalidate an ambiguous context.
+        filter_count_range_SortedKV_Arrays(kv, cutoff, 0);
+        remove_ctx_with_conflict_obj(kv, Bitslen.obj);
+        if (upper)
+            filter_count_range_SortedKV_Arrays(kv, cutoff, upper);
+        sample_qc.flags |= DIM_SKETCH_QC_ORDERED;
+    } else if (cutoff > 1 || upper) {
         filter_count_range_SortedKV_Arrays(kv, cutoff, upper);
+    }
 
     return (kmer_count_filter_result_t){
         .raw_cutoff = raw_cutoff,
@@ -781,6 +792,9 @@ void compute_sketch(sketch_opt_t *sketch_opt_val, infile_tab_t *infile_stat)
         snp_sink = fdopen(3, "wb");
         if (!snp_sink) err(2, "open SNP evidence stream");
     }
+    if (sketch_opt_val->min_quality > 0)
+        fprintf(stderr, "Base-quality filter: Phred+33 >= %d at every window base; FASTA unchanged\n",
+                sketch_opt_val->min_quality);
     if (!sketch_opt_val->position)
         remove_sketch_positions(sketch_opt_val->outdir);
     if (sketch_opt_val->split_mfa)
@@ -3862,7 +3876,7 @@ void test_read_genomes2mem2sortedctxobj64(sketch_opt_t *sketch_opt_val, infile_t
 // void remove_ctx_with_conflict_obj(SortedKV_Arrays_t *kv, uint32_t n_obj_bits);
 // void remove_ctx_with_conflict_obj_noabund(uint64_t *keys, size_t *len_io, uint32_t n_obj_bits);
 #include <omp.h>
-typedef struct{char *s; int l; uint64_t pos0;} read_span_t;
+typedef struct{char *s; char *q; int l; uint64_t pos0;} read_span_t;
 typedef struct{uint64_t *keys; uint64_t *positions; size_t n, cap;} u64posvec;
 
 static inline void pv_init(u64posvec *v, size_t cap)
@@ -3999,6 +4013,161 @@ static inline void sketch_read_into_posvec(const char *restrict s, int len, u64p
         const uint64_t kmer_pos = seq_offset + (uint64_t)pos + 1u - (uint64_t)klen;
         pv_push(vec, ctxobj, kmer_pos);
     }
+}
+
+// Quality runs reuse the sequence kernels without a branch in their base loop.
+static inline int next_quality_span(const char *q, int len, int min_quality,
+                                    int *cursor, int *start)
+{
+    int begin = -1;
+    while (*cursor < len) {
+        const int i = (*cursor)++;
+        const unsigned char c = (unsigned char)q[i];
+        if (unlikely(c < 33 || c > 126))
+            errx(2, "--min-quality: invalid Phred+33 quality byte at read offset %d", i);
+        if (c >= 33 + min_quality) {
+            if (begin < 0) begin = i;
+        } else if (begin >= 0) {
+            *start = begin;
+            return i - begin;
+        }
+    }
+    *start = begin;
+    return begin < 0 ? 0 : len - begin;
+}
+
+// Keep quality-only loops out of the disabled path's inlining budget.
+static __attribute__((noinline)) void sketch_quality_read_into_vec(
+    const char *s, const char *q, int len, int min_quality, u64vec *vec,
+    uint64_t ctxmask, uint64_t tupmask, uint8_t nobjbits, uint32_t klen)
+{
+    if (!min_quality || !q) {
+        sketch_read_into_vec(s, len, vec, ctxmask, tupmask, nobjbits, klen);
+        return;
+    }
+    int cursor = 0, start, span;
+    while ((span = next_quality_span(q, len, min_quality, &cursor, &start)) > 0)
+        sketch_read_into_vec(s + start, span, vec, ctxmask, tupmask, nobjbits, klen);
+}
+
+static __attribute__((noinline)) void sketch_quality_read_into_posvec(
+    const char *s, const char *q, int len, int min_quality, u64posvec *vec,
+    uint64_t offset, uint64_t ctxmask, uint64_t tupmask, uint8_t nobjbits, uint32_t klen)
+{
+    if (!min_quality || !q) {
+        sketch_read_into_posvec(s, len, vec, offset, ctxmask, tupmask, nobjbits, klen);
+        return;
+    }
+    int cursor = 0, start, span;
+    while ((span = next_quality_span(q, len, min_quality, &cursor, &start)) > 0)
+        sketch_read_into_posvec(s + start, span, vec, offset + (uint64_t)start,
+                               ctxmask, tupmask, nobjbits, klen);
+}
+
+static int read_quality_record(kseq_t *seq, int min_quality, const char *path)
+{
+    if (!min_quality) return kseq_read(seq);
+    int header = seq->last_char;
+    if (!header) {
+        do { header = ks_getc(seq->f); } while (header == '\n' || header == '\r');
+        if (header == -1) return -1;
+        if (header != '>' && header != '@')
+            errx(2, "--min-quality: invalid FASTA/FASTQ record or read error in %s", path);
+        seq->last_char = header;
+    }
+    const int ret = kseq_read(seq);
+    if (ret == -1 && header == '>') return -1;
+    if (ret < 0 || seq->seq.l > INT_MAX ||
+        (header == '@' && (seq->last_char != 0 || seq->qual.l != seq->seq.l)))
+        errx(2, "--min-quality: malformed/truncated FASTQ or read error in %s", path);
+    return ret;
+}
+
+static void copy_quality_record(const kseq_t *seq, int min_quality, read_span_t *r)
+{
+    const size_t qlen = min_quality ? seq->qual.l : 0;
+    r->s = (char *)malloc(seq->seq.l + 1 + qlen);
+    if (!r->s) err(errno, "%s(): OOM read buffer", __func__);
+    memcpy(r->s, seq->seq.s, seq->seq.l);
+    r->s[seq->seq.l] = '\0';
+    r->l = (int)seq->seq.l;
+    r->q = qlen ? r->s + seq->seq.l + 1 : NULL;
+    if (qlen) memcpy(r->q, seq->qual.s, qlen);
+}
+
+// A validated four-line fast path; wrapped records fall back to kseq.
+static bool quality_mmap_record(const char *base, size_t size, size_t *cursor,
+                                read_span_t *r)
+{
+    const char *line[4];
+    size_t len[4];
+    for (int i = 0; i < 4; ++i) {
+        if (*cursor >= size) return false;
+        line[i] = base + *cursor;
+        const char *nl = memchr(line[i], '\n', size - *cursor);
+        len[i] = nl ? (size_t)(nl - line[i]) : size - *cursor;
+        *cursor += len[i] + (nl != NULL);
+        if (len[i] && line[i][len[i] - 1] == '\r') --len[i];
+    }
+    if (!len[0] || line[0][0] != '@' || !len[2] || line[2][0] != '+' ||
+        len[1] != len[3] || len[1] > INT_MAX) return false;
+    r->s = (char *)line[1];
+    r->q = (char *)line[3];
+    r->l = (int)len[1];
+    return true;
+}
+
+static bool collect_quality_mmap(const char *path, int min_quality,
+                                 int nth, int nthreads_for_omp, u64vec *vectors,
+                                 uint64_t ctxmask, uint64_t tupmask, uint8_t nobjbits, uint32_t klen,
+                                 uint64_t **asm_lengths, size_t *asm_n, size_t *asm_cap)
+{
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) err(2, "open %s", path);
+    struct stat st;
+    if (fstat(fd, &st)) err(2, "fstat %s", path);
+    if (!S_ISREG(st.st_mode)) { close(fd); return false; }
+    const size_t size = (size_t)st.st_size;
+    if (!size) { close(fd); return true; }
+    const char *base = mmap(NULL, size, PROT_READ, MAP_PRIVATE, fd, 0);
+    if (base == MAP_FAILED) { close(fd); return false; }
+#ifdef MADV_SEQUENTIAL
+    madvise((void *)base, size, MADV_SEQUENTIAL);
+#endif
+    size_t *bounds = calloc((size_t)nth + 1, sizeof(*bounds));
+    if (!bounds) err(2, "allocate FASTQ chunk boundaries");
+    size_t cursor = 0;
+    int next = 1;
+    read_span_t r;
+    bool valid = true;
+    // Partition at real record boundaries, never at '@' inside a quality line.
+    while (cursor < size) {
+        while (next < nth && cursor >= (size / (size_t)nth) * (size_t)next)
+            bounds[next++] = cursor;
+        if (!quality_mmap_record(base, size, &cursor, &r)) { valid = false; break; }
+    }
+    while (next <= nth) bounds[next++] = size;
+    if (valid) {
+        #pragma omp parallel for if (nth>1) num_threads(nthreads_for_omp) schedule(static)
+        for (int tid = 0; tid < nth; ++tid) {
+            size_t pos = bounds[tid];
+            read_span_t record;
+            while (pos < bounds[tid + 1]) {
+                if (!quality_mmap_record(base, size, &pos, &record))
+                    errx(2, "FASTQ changed while reading %s", path);
+                if (asm_lengths && asm_n && asm_cap) {
+                    #pragma omp critical (append_mmap_meta_length)
+                    append_asm_length(asm_lengths, asm_n, asm_cap, (uint64_t)record.l);
+                }
+                sketch_quality_read_into_vec(record.s, record.q, record.l, min_quality,
+                                              &vectors[tid], ctxmask, tupmask, nobjbits, klen);
+            }
+        }
+    }
+    free(bounds);
+    munmap((void *)base, size);
+    close(fd);
+    return valid;
 }
 
 static inline void radix_sort_kp_u64(uint64_t *k, uint64_t *p, size_t n)
@@ -4271,7 +4440,7 @@ static inline int has_suffix(const char *s, const char *suf) {
 
 // Single-vector collector for gz FASTQ
 static inline void load_fastx_into_single_vec(
-    char *path, const char *pipecmd, u64vec *vec,
+    char *path, const char *pipecmd, int min_quality, u64vec *vec,
     uint64_t ctxmask, uint64_t tupmask, uint8_t nobjbits, uint32_t klen,
     uint64_t **asm_lengths, size_t *asm_n, size_t *asm_cap)
 {
@@ -4282,11 +4451,15 @@ static inline void load_fastx_into_single_vec(
     kseq_t *seq = kseq_init(in);
     if (!seq) err(errno, "%s(): kseq_init %s", __func__, path);
 
-    while (kseq_read(seq) >= 0) {
+    while (read_quality_record(seq, min_quality, path) >= 0) {
         if (asm_lengths && asm_n && asm_cap)
             append_asm_length(asm_lengths, asm_n, asm_cap, (uint64_t)seq->seq.l);
         if (seq->seq.l) {
-            sketch_read_into_vec(seq->seq.s, (int)seq->seq.l, vec,
+            if (!min_quality)
+                sketch_read_into_vec(seq->seq.s, (int)seq->seq.l, vec,
+                                     ctxmask, tupmask, nobjbits, klen);
+            else sketch_quality_read_into_vec(seq->seq.s, seq->qual.l ? seq->qual.s : NULL,
+                                 (int)seq->seq.l, min_quality, vec,
                                  ctxmask, tupmask, nobjbits, klen);
         }
     }
@@ -4295,7 +4468,7 @@ static inline void load_fastx_into_single_vec(
 }
 
 static inline uint64_t load_fastx_into_single_posvec(
-    char *path, const char *pipecmd, u64posvec *vec, uint64_t start_offset,
+    char *path, const char *pipecmd, int min_quality, u64posvec *vec, uint64_t start_offset,
     uint64_t ctxmask, uint64_t tupmask, uint8_t nobjbits, uint32_t klen,
     uint64_t **asm_lengths, size_t *asm_n, size_t *asm_cap)
 {
@@ -4307,11 +4480,15 @@ static inline uint64_t load_fastx_into_single_posvec(
     if (!seq) err(errno, "%s(): kseq_init %s", __func__, path);
 
     uint64_t seq_offset = start_offset;
-    while (kseq_read(seq) >= 0) {
+    while (read_quality_record(seq, min_quality, path) >= 0) {
         if (asm_lengths && asm_n && asm_cap)
             append_asm_length(asm_lengths, asm_n, asm_cap, (uint64_t)seq->seq.l);
         if (seq->seq.l) {
-            sketch_read_into_posvec(seq->seq.s, (int)seq->seq.l, vec, seq_offset,
+            if (!min_quality)
+                sketch_read_into_posvec(seq->seq.s, (int)seq->seq.l, vec, seq_offset,
+                                        ctxmask, tupmask, nobjbits, klen);
+            else sketch_quality_read_into_posvec(seq->seq.s, seq->qual.l ? seq->qual.s : NULL,
+                                    (int)seq->seq.l, min_quality, vec, seq_offset,
                                     ctxmask, tupmask, nobjbits, klen);
         }
         seq_offset += (uint64_t)seq->seq.l;
@@ -4372,8 +4549,18 @@ static inline void load_genome_into_single_vec(
     uint64_t ctxmask, uint64_t tupmask, uint8_t nobjbits, uint32_t klen,
     uint64_t **asm_lengths, size_t *asm_n, size_t *asm_cap)
 {
+    if (opt && opt->min_quality > 0) {
+        if (!uses_stream_input(opt, path) && !isCompressfile(path) &&
+            isOK_fmt_infile(path, fastq_fmt, FQ_FMT_SZ) &&
+            collect_quality_mmap(path, opt->min_quality, 1, 1, vec,
+                                 ctxmask, tupmask, nobjbits, klen, asm_lengths, asm_n, asm_cap))
+            return;
+        load_fastx_into_single_vec(path, opt->pipecmd, opt->min_quality, vec,
+                                   ctxmask, tupmask, nobjbits, klen, asm_lengths, asm_n, asm_cap);
+        return;
+    }
     if (uses_stream_input(opt, path) || isCompressfile(path) || isOK_fmt_infile(path, fasta_fmt, FAS_FMT_SZ))
-        load_fastx_into_single_vec(path, opt ? opt->pipecmd : NULL, vec, ctxmask, tupmask, nobjbits, klen,
+        load_fastx_into_single_vec(path, opt ? opt->pipecmd : NULL, 0, vec, ctxmask, tupmask, nobjbits, klen,
                                    asm_lengths, asm_n, asm_cap);
     else if (isOK_fmt_infile(path, fastq_fmt, FQ_FMT_SZ))
         load_fastq_plain_mmap_into_single_vec(path, vec, ctxmask, tupmask, nobjbits, klen,
@@ -4386,7 +4573,7 @@ static inline uint64_t load_genome_into_single_posvec(
     uint64_t ctxmask, uint64_t tupmask, uint8_t nobjbits, uint32_t klen,
     uint64_t **asm_lengths, size_t *asm_n, size_t *asm_cap)
 {
-    return load_fastx_into_single_posvec(path, opt ? opt->pipecmd : NULL, vec, start_offset,
+    return load_fastx_into_single_posvec(path, opt ? opt->pipecmd : NULL, opt ? opt->min_quality : 0, vec, start_offset,
                                          ctxmask, tupmask, nobjbits, klen,
                                          asm_lengths, asm_n, asm_cap);
 }
@@ -4499,7 +4686,7 @@ static void sketch_many_files_in_parallel(sketch_opt_t *opt, infile_tab_t *tab, 
             if (kv.len) {
                 const kmer_count_filter_result_t count_cutoff = apply_kmer_count_filters(&kv, opt);
                 if (batch_count_cutoffs) batch_count_cutoffs[bi] = count_cutoff;
-                if (!opt->conflict){
+                if (!opt->conflict && !opt->reads_qc_ordered){
                     if(has_abundance || kv.values) remove_ctx_with_conflict_obj(&kv, Bitslen.obj);
                     else if (kv.positions) remove_ctx_with_conflict_obj_noabund_pos(&kv, Bitslen.obj);
                     else remove_ctx_with_conflict_obj_noabund(kv.keys, &(kv.len), Bitslen.obj);
@@ -4608,7 +4795,7 @@ static inline size_t shrink_kv_inplace_u64_u32(uint64_t *k, uint32_t *v, size_t 
 // ---------- collectors (no finalization here) ----------
 //nth = how many independent k-mer buffers you have
 //nthreads_for_omp = how many OpenMP threads may run concurrently
-static void collect_gz_into_vectors(const char *path, const char *pipecmd, int nth, int nthreads_for_omp,
+static void collect_gz_into_vectors(const char *path, const char *pipecmd, int min_quality, int nth, int nthreads_for_omp,
                                     u64vec *V_thr,
                                     uint64_t ctxmask, uint64_t tupmask, uint8_t nobjbits, uint32_t klen,
                                     int BATCH_READS,
@@ -4626,7 +4813,7 @@ static void collect_gz_into_vectors(const char *path, const char *pipecmd, int n
 
     int ret;
     do{
-        ret = kseq_read(seq);
+        ret = read_quality_record(seq, min_quality, path);
         if (ret >= 0){
             if (snp_sink) {
                 size_t n = seq->seq.l;
@@ -4638,11 +4825,7 @@ static void collect_gz_into_vectors(const char *path, const char *pipecmd, int n
             }
             if (asm_lengths && asm_n && asm_cap)
                 append_asm_length(asm_lengths, asm_n, asm_cap, (uint64_t)seq->seq.l);
-            char *buf = (char*)malloc(seq->seq.l + 1);
-            if (!buf) err(errno, "%s(): OOM read buf", __func__);
-            memcpy(buf, seq->seq.s, seq->seq.l);
-            buf[seq->seq.l] = '\0';
-            R[rcnt].s = buf; R[rcnt].l = (int)seq->seq.l;
+            copy_quality_record(seq, min_quality, &R[rcnt]);
             ++rcnt;
         }
         if (rcnt >= BATCH_READS || ret < 0){
@@ -4652,7 +4835,10 @@ static void collect_gz_into_vectors(const char *path, const char *pipecmd, int n
                 #ifdef _OPENMP
                 tid = omp_get_thread_num();
                 #endif
-                sketch_read_into_vec(R[ri].s, R[ri].l, &V_thr[tid],
+                if (!min_quality)
+                    sketch_read_into_vec(R[ri].s, R[ri].l, &V_thr[tid],
+                                         ctxmask, tupmask, nobjbits, klen);
+                else sketch_quality_read_into_vec(R[ri].s, R[ri].q, R[ri].l, min_quality, &V_thr[tid],
                                      ctxmask, tupmask, nobjbits, klen);
             }
             for (int i=0;i<rcnt;++i) free(R[i].s);
@@ -4670,7 +4856,7 @@ static void collect_gz_into_vectors(const char *path, const char *pipecmd, int n
     close_sketch_stream(&stream);
 }
 
-static uint64_t collect_gz_into_posvectors(const char *path, const char *pipecmd,
+static uint64_t collect_gz_into_posvectors(const char *path, const char *pipecmd, int min_quality,
                                            int nth, int nthreads_for_omp,
                                            u64posvec *V_thr, uint64_t start_offset,
                                            uint64_t ctxmask, uint64_t tupmask,
@@ -4691,16 +4877,11 @@ static uint64_t collect_gz_into_posvectors(const char *path, const char *pipecmd
 
     int ret;
     do {
-        ret = kseq_read(seq);
+        ret = read_quality_record(seq, min_quality, path);
         if (ret >= 0) {
             if (asm_lengths && asm_n && asm_cap)
                 append_asm_length(asm_lengths, asm_n, asm_cap, (uint64_t)seq->seq.l);
-            char *buf = (char*)malloc(seq->seq.l + 1);
-            if (!buf) err(errno, "%s(): OOM read buf", __func__);
-            memcpy(buf, seq->seq.s, seq->seq.l);
-            buf[seq->seq.l] = '\0';
-            R[rcnt].s = buf;
-            R[rcnt].l = (int)seq->seq.l;
+            copy_quality_record(seq, min_quality, &R[rcnt]);
             R[rcnt].pos0 = seq_offset;
             seq_offset += (uint64_t)seq->seq.l;
             ++rcnt;
@@ -4712,7 +4893,10 @@ static uint64_t collect_gz_into_posvectors(const char *path, const char *pipecmd
                 #ifdef _OPENMP
                 tid = omp_get_thread_num();
                 #endif
-                sketch_read_into_posvec(R[ri].s, R[ri].l, &V_thr[tid], R[ri].pos0,
+                if (!min_quality)
+                    sketch_read_into_posvec(R[ri].s, R[ri].l, &V_thr[tid], R[ri].pos0,
+                                            ctxmask, tupmask, nobjbits, klen);
+                else sketch_quality_read_into_posvec(R[ri].s, R[ri].q, R[ri].l, min_quality, &V_thr[tid], R[ri].pos0,
                                         ctxmask, tupmask, nobjbits, klen);
             }
             for (int i=0; i<rcnt; ++i) free(R[i].s);
@@ -5195,9 +5379,20 @@ static inline void collect_one_file_into_vectors(
     const char *path, int nth, sketch_opt_t *opt, u64vec *V_thr, int BATCH_READS,
     uint64_t **asm_lengths, size_t *asm_n, size_t *asm_cap)
 {
+    if (opt->min_quality > 0) {
+        if (!snp_sink && !uses_stream_input(opt, path) && !isCompressfile((char *)path) &&
+            isOK_fmt_infile((char *)path, fastq_fmt, FQ_FMT_SZ) &&
+            collect_quality_mmap(path, opt->min_quality, nth, opt->p, V_thr,
+                                 ctxmask, tupmask, Bitslen.obj, klen, asm_lengths, asm_n, asm_cap))
+            return;
+        collect_gz_into_vectors(path, opt->pipecmd, opt->min_quality, nth, nth, V_thr,
+                                ctxmask, tupmask, Bitslen.obj, klen, BATCH_READS,
+                                asm_lengths, asm_n, asm_cap);
+        return;
+    }
     if (snp_sink || uses_stream_input(opt, path) || isCompressfile((char*)path) || isOK_fmt_infile((char*)path, fasta_fmt, FAS_FMT_SZ)) {
         const int nth = (opt->p > 0 ? opt->p : 1);
-        collect_gz_into_vectors(path, opt->pipecmd, nth, nth, V_thr,
+        collect_gz_into_vectors(path, opt->pipecmd, 0, nth, nth, V_thr,
                                 ctxmask, tupmask, Bitslen.obj, klen, BATCH_READS,
                                 asm_lengths, asm_n, asm_cap);
     } else {
@@ -5212,7 +5407,7 @@ static inline uint64_t collect_one_file_into_posvectors(
     uint64_t start_offset,
     uint64_t **asm_lengths, size_t *asm_n, size_t *asm_cap)
 {
-    return collect_gz_into_posvectors(path, opt->pipecmd, nth, nth, V_thr, start_offset,
+    return collect_gz_into_posvectors(path, opt->pipecmd, opt->min_quality, nth, nth, V_thr, start_offset,
                                       ctxmask, tupmask, Bitslen.obj, klen, BATCH_READS,
                                       asm_lengths, asm_n, asm_cap);
 }
@@ -5226,7 +5421,7 @@ static inline uint64_t finalize_filter_conflict_and_write(
     const kmer_count_filter_result_t count_cutoff = apply_kmer_count_filters(&kv, opt);
     if (count_cutoff_out) *count_cutoff_out = count_cutoff;
 
-    if (kv.len && !opt->conflict) {
+    if (kv.len && !opt->conflict && !opt->reads_qc_ordered) {
         if (opt->abundance) remove_ctx_with_conflict_obj(&kv, Bitslen.obj);
         else remove_ctx_with_conflict_obj_noabund(kv.keys, &(kv.len), Bitslen.obj);
     }
@@ -5235,6 +5430,10 @@ static inline uint64_t finalize_filter_conflict_and_write(
     if (kv.len) {
         write_index_payload_and_free(comb, (opt->abundance ? comb_ab : NULL), NULL,
                                      opt->abundance, false, &bytes, &kv);
+    } else {
+        free(kv.keys);
+        free(kv.values);
+        free(kv.positions);
     }
     return bytes;
 }
@@ -5248,7 +5447,7 @@ static inline uint64_t finalize_pos_filter_conflict_and_write(
     const kmer_count_filter_result_t count_cutoff = apply_kmer_count_filters(&kv, opt);
     if (count_cutoff_out) *count_cutoff_out = count_cutoff;
 
-    if (kv.len && !opt->conflict) {
+    if (kv.len && !opt->conflict && !opt->reads_qc_ordered) {
         if (opt->abundance || kv.values) remove_ctx_with_conflict_obj(&kv, Bitslen.obj);
         else remove_ctx_with_conflict_obj_noabund_pos(&kv, Bitslen.obj);
     }

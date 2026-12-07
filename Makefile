@@ -47,7 +47,7 @@ DEPS := $(OBJS:.o=.d)
 include $(SRCDIR)/snp/native.mk
 
 $(TARGET): $(OBJS) $(OBJDIR)/snp/cli.o | $(BINDIR) $(SNP_STAGES)
-	$(CXX) $(OMPFLAGS) $(LDFLAGS) $^ -o $@ $(LDLIBS)
+	$(CXX) $(OMPFLAGS) $(LDFLAGS) $^ -o $@ $(LDLIBS) -lcrypto
 
 $(OBJDIR)/kssd3.o $(OBJDIR)/global_wrapper.o: $(OBJDIR)/build_version.h
 
@@ -98,6 +98,8 @@ test-smoke: all
 
 test-cli: test-smoke
 	python3 "$(ROOT)/tests/test_snp_evidence.py" "$(TARGET)"
+	python3 "$(ROOT)/tests/test_base_quality.py" "$(TARGET)"
+	python3 "$(ROOT)/tests/test_ordered_qc.py" "$(TARGET)"
 	python3 "$(ROOT)/tests/test_unique_context.py" "$(TARGET)"
 	python3 "$(ROOT)/tests/test_release_assets.py"
 	python3 "$(ROOT)/tests/test_cli_usability.py" "$(TARGET)"

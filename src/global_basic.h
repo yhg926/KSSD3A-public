@@ -150,6 +150,7 @@ typedef struct dim_sketch_stat
 
 #define DIM_SKETCH_QC_RANGE_VALID 1u
 #define DIM_SKETCH_QC_RANGE_APPLIED 2u
+#define DIM_SKETCH_QC_ORDERED 4u
 
 /* Per-sample auxiliary sketch QC statistics. One record per sample, in the
  * same order as lcofiles.stat names and comblco.index entries. */

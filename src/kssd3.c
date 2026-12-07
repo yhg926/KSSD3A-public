@@ -24,7 +24,8 @@ int main(int argc, char** argv)
                        !strcmp(argv[1], "sketch") ? "--snp-evidence" : NULL;
     for (int i = 2; flag && i < argc; ++i) {
       if (!strcmp(argv[i], "--")) break;
-      if (!strcmp(argv[i], flag)) return kssd_snp_command(argc, argv);
+      if (!strcmp(argv[i],flag) || (!strcmp(argv[1],"sketch") &&
+          (!strcmp(argv[i],"--snp-quick") || !strcmp(argv[i],"--snp-cache")))) return kssd_snp_command(argc, argv);
     }
   }
 	

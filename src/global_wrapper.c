@@ -94,27 +94,21 @@ static void print_global_examples(const char *prog)
     prog = "kssd3a";
 
   printf("\nCommon KSSD3 workflows\n\n");
-  printf("Assembled genomes ANI:\n");
-  printf("  %s sketch -f8 -p8 -o ref_sketches refs/*.fasta\n", prog);
-  printf("  %s sketch -f8 -p8 -o qry_sketches queries/*.fasta\n", prog);
-  printf("  %s sketch -i ref_sketches\n", prog);
-  printf("  %s ani -r ref_sketches -q qry_sketches -m 0 -p8 -o ani.tsv\n\n", prog);
+  printf("Assembly to assembly:\n");
+  printf("  %s ani A.fasta B.fasta\n", prog);
+  printf("  %s ani -r ref_sketches -q qry_sketches --format matrix --values ani -o ani.tsv\n\n", prog);
 
-  printf("Direct ANI from FASTA/FASTQ or sketch inputs:\n");
-  printf("  %s ani -f0 -n0 -o pair_ani.tsv ref.fasta query1.fasta query2.fasta\n\n", prog);
+  printf("Reads to assembly:\n");
+  printf("  %s ani -r ref_sketches --qraw reads.fastq.gz -o raw_read_ani.tsv\n\n", prog);
 
-  printf("Raw-read query ANI:\n");
-  printf("  %s sketch -f8 -p8 -o ref_sketches refs/*.fasta\n", prog);
-  printf("  %s sketch --conflict -f8 -p8 -o raw_qry_sketches reads/*.fastq.gz\n", prog);
-  printf("  %s sketch -i ref_sketches\n", prog);
-  printf("  %s ani -r ref_sketches --qraw raw_qry_sketches -m 0 -p8 -o raw_read_ani.tsv\n\n", prog);
-  printf("  %s ani -r ref_sketches --qraw reads.fastq.gz -m 0 -p8 -o raw_read_ani.tsv\n\n", prog);
+  printf("Reads to reads: ordinary ANI (no reference genome):\n");
+  printf("  %s sketch -o A.reads A.fastq.gz\n", prog);
+  printf("  %s ani -r A.reads --qraw B.fastq.gz -o pair_ani.tsv\n\n", prog);
 
-  printf("Reads-to-reads ANI:\n");
-  printf("  %s sketch -f8 -p8 -o ref_read_sketches ref_reads/*.fastq.gz\n", prog);
-  printf("  %s sketch --conflict -f8 -p8 -o qry_read_sketches query_reads/*.fastq.gz\n", prog);
-  printf("  %s sketch -i ref_read_sketches\n", prog);
-  printf("  %s ani -r ref_read_sketches --qraw qry_read_sketches -m 0 -p8 -o reads_to_reads_ani.tsv\n\n", prog);
+  printf("Reads to reads: estimated SNP differences (keep original FASTQs):\n");
+  printf("  %s sketch --snp-quick -f4 -o A.sketch A.fastq.gz\n", prog);
+  printf("  %s sketch --snp-quick -f4 -o B.sketch B.fastq.gz\n", prog);
+  printf("  %s ani --estimate-snps -r A.sketch -q B.sketch -o pair_snps.tsv\n\n", prog);
 
   printf("Streamed or tool-converted input:\n");
   printf("  samtools fastq reads.bam | %s sketch --conflict -o reads_sketch -\n", prog);

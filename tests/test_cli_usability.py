@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Regression tests for public CLI choices and reproducible version reporting."""
 import csv
+import gzip
 import io
 import os
 import random
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -121,6 +123,73 @@ class CliUsability(unittest.TestCase):
             result = subprocess.run([str(BIN), subcommand, '--help'], capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn('Usage:', result.stdout)
+
+    def test_task_grouped_help(self):
+        cases = {
+            'sketch': (['1. Input, output', '2. Sample grouping', '3. Sketch sampling',
+                        '4. Read filtering', '5. Information to store', '6. Inspect',
+                        '7. Modify', '8. Remove near-duplicate', '9. Advanced', '10. Optional'],
+                       ['--snp-quick', '--snp-cache', '--snp-evidence']),
+            'ani': (['1. Inputs, output', '2. ANI calculation', '3. Which matches',
+                     '4. Output layout', '5. Reads compared', '6. Sketch sequence',
+                     '7. Advanced', '8. Optional'], ['--estimate-snps', '--ref-mate', '--query-mate']),
+        }
+        for command, (headings, flags) in cases.items():
+            help_text = subprocess.check_output([BIN, command, '--help'], text=True)
+            offsets = [help_text.index(h) for h in headings]
+            self.assertEqual(offsets, sorted(offsets))
+            for flag in flags:
+                self.assertIn(flag, help_text[offsets[-1]:])
+            if command == 'ani':
+                self.assertNotIn('--control', help_text)
+                self.assertNotIn('--glist', help_text)
+
+    def test_introductory_help_examples_run(self):
+        with tempfile.TemporaryDirectory() as td:
+            work = Path(td)
+            data = ROOT / 'examples/data'
+            for filename, source in [('A.fasta', 'reference.fa'), ('B.fasta', 'query.fa'),
+                                     ('A_R1.fq.gz', 'reads_R1.fq'), ('A_R2.fq.gz', 'reads_R2.fq')]:
+                if filename.endswith('.gz'):
+                    (work / filename).write_bytes(gzip.compress((data / source).read_bytes()))
+                else:
+                    (work / filename).symlink_to(data / source)
+            for name, source in [('A.fastq.gz', 'A_R1.fq.gz'), ('B.fastq.gz', 'A_R2.fq.gz'),
+                                 ('reads.fastq.gz', 'A_R1.fq.gz'), ('refs.sketch', 'genomes'),
+                                 ('genomes.sketch', 'genomes')]:
+                (work / name).symlink_to(work / source)
+            for command in ('sketch', 'ani'):
+                help_text = subprocess.check_output([BIN, command, '--help'], text=True)
+                examples = [line.strip() for line in help_text.splitlines()
+                            if line.startswith('  kssd3a ')]
+                self.assertTrue(examples)
+                for example in examples:
+                    with self.subTest(example=example):
+                        result = subprocess.run([BIN, *shlex.split(example)[1:]], cwd=work,
+                                                text=True, capture_output=True)
+                        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_unsupported_ani_options_never_touch_outputs(self):
+        with tempfile.TemporaryDirectory() as td:
+            target = Path(td) / 'ani.tsv'
+            groups = Path(td) / 'groups.tsv'
+            for flag in ('--control', '-c', '--glist', '-g'):
+                for existing in (False, True):
+                    with self.subTest(flag=flag, existing=existing):
+                        if existing:
+                            target.write_text('original result')
+                            groups.write_text('original groups')
+                        value = str(groups) if flag in ('-g', '--glist') else '0.1'
+                        result = self.run_ani('-o', str(target), flag, value)
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertEqual(result.stdout, '')
+                        self.assertIn('unsupported', result.stderr)
+                        for path, expected in [(target, 'original result'), (groups, 'original groups')]:
+                            if existing:
+                                self.assertEqual(path.read_text(), expected)
+                                path.unlink()
+                            else:
+                                self.assertFalse(path.exists())
 
     def test_shell_stops_after_invalid_command(self):
         result = subprocess.run(['bash', '-ec', '"$1" sketch; echo SHOULD_NOT_RUN',

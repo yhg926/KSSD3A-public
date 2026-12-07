@@ -62,7 +62,7 @@ static sample load(const char *prefix) {
     s.flank_file=read_file(prefix,".flanks",&n);
     if(n<64 || (n-64)%80) fail("flank shape");
     uint64_t *h=s.flank_file;
-    if(h[0]!=UINT64_C(0x314b4c464453534b) || h[1]!=2 || h[2]!=4 || h[3]!=64 ||
+    if(h[0]!=UINT64_C(0x314b4c464453534b) || h[1]!=2 || (h[2]!=0 && h[2]!=4) || h[3]!=64 ||
        h[4]!=(n-64)/80 || h[5]!=80 || h[6]!=4 || h[7]!=90) fail("unsupported flank header");
     s.nf=(n-64)/80; s.flanks=(flank*)(h+8);
     for(size_t i=0;i<s.nf;i++) {
@@ -142,6 +142,8 @@ int main(int argc,char **argv) {
         if(f) { fclose(f);fail("output already exists; refusing overwrite"); }
     }
     sample a=load(argv[1]),b=load(argv[2]);
+    uint64_t fold=((uint64_t*)a.flank_file)[2];
+    if(fold!=((uint64_t*)b.flank_file)[2])fail("fold mismatch");
     size_t ai=0,bi=0,ak=0,bk=0;
     uint64_t shared=0,full=0,eligible=0,called=0,candidates=0,incomplete=0;
     while(ai<a.nf && bi<b.nf) {
@@ -186,11 +188,11 @@ int main(int argc,char **argv) {
     }
     if(fclose(f)) fail("event close");
     f=create(argv[3],".json");
-    if(fprintf(f,"{\"fold\":4,\"shared_contexts\":%"PRIu64",\"same_full_word\":%"PRIu64
+    if(fprintf(f,"{\"fold\":%"PRIu64",\"shared_contexts\":%"PRIu64",\"same_full_word\":%"PRIu64
        ",\"eligible_anchors\":%"PRIu64",\"called_base_observations\":%"PRIu64
        ",\"candidate_observations\":%"PRIu64",\"incomplete_neighborhood\":%"PRIu64
        ",\"accepted_observations\":%zu,\"distinct_signatures\":%zu,\"status\":\"%s\"}\n",
-       shared,full,eligible,called,candidates,incomplete,ne,unique,eligible?"observed_count":"insufficient_shared_anchors")<0)
+       fold,shared,full,eligible,called,candidates,incomplete,ne,unique,eligible?"observed_count":"insufficient_shared_anchors")<0)
        fail("stats write");
     if(fclose(f)) fail("stats close");
     release(&a);release(&b);free(events);return 0;

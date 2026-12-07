@@ -4,12 +4,12 @@
 #undef main
 
 #ifndef GRAPH_BITS
-#define GRAPH_BITS 22
+#define GRAPH_BITS 26
 #endif
 #define MASK31 UINT64_C(0x3fffffffffffffff)
 typedef struct { uint64_t key; unsigned char in, out, used, pad[5]; } node;
 _Static_assert(sizeof(node)==16,"bounded graph slot");
-typedef struct { node *slots; size_t size, used; } graph;
+typedef struct { node *slots; size_t size, used, max_slots; } graph;
 enum { STOP_LIMIT, STOP_ABSENT, STOP_BRANCH, STOP_RECIPROCAL, STOP_CYCLE, STOP_CONFLICT };
 
 static uint64_t mix64(uint64_t x) {
@@ -29,7 +29,7 @@ static node *lookup(graph *g,uint64_t key) {
 }
 static void grow(graph *g) {
     size_t n=g->size?g->size*2:1024;
-    if(n>((size_t)1<<GRAPH_BITS))fail("graph cap reached; no partial repair output");
+    if(n>g->max_slots)fail("graph cap reached; no partial repair output");
     node *slots=calloc(n,sizeof(*slots));
     if(!slots)fail("graph allocation");
     for(size_t j=0;j<g->size;j++)if(g->slots[j].used) {
@@ -52,8 +52,19 @@ static void edge(graph *g,uint64_t word) {
     insert(g,word>>2)->out|=1u<<(word&3);
     insert(g,word&MASK31)->in|=1u<<(word>>62);
 }
-static graph build_graph(sample *s,uint64_t *segments) {
-    graph g={0};size_t k=0;
+/* One prefix and its outgoing base identify the whole word. Both orientations
+   are always inserted together, so a previously installed edge needs no
+   suffix or reverse lookups. Do not hold a node pointer across another insert. */
+static void edge_pair(graph *g,uint64_t fw,uint64_t rv) {
+    node *p=insert(g,fw>>2);
+    unsigned bit=1u<<(fw&3);
+    if(p->out&bit)return;
+    p->out|=bit;
+    insert(g,fw&MASK31)->in|=1u<<(fw>>62);
+    edge(g,rv);
+}
+static graph build_graph(sample *s,uint64_t *segments,int sites) {
+    graph g={.max_slots=(size_t)1<<GRAPH_BITS};size_t k=0;
     for(size_t j=0;j<s->nf;j++) {
         flank *f=s->flanks+j;
         while(k<s->n && (s->keys[k]>>20)<f->ctx)++k;
@@ -66,7 +77,7 @@ static graph build_graph(sample *s,uint64_t *segments) {
             fw=(fw<<2)|seq[p];rv=(rv>>2)|((uint64_t)(seq[p]^3)<<62);
             valid=(valid<<1)|identity[p];
             if(p>=31 && valid==UINT32_MAX) {
-                edge(&g,fw);edge(&g,rv);++*segments;
+                edge_pair(&g,fw,rv);++*segments;
             }
         }
     }
@@ -114,7 +125,8 @@ static void write_bytes(const char *prefix,const char *ext,const void *data,size
 }
 #ifndef REPAIR_NO_MAIN
 int main(int argc,char **argv) {
-    if(argc!=3){fprintf(stderr,"usage: repair input_prefix output_prefix\n");return 64;}
+    int sites=argc==4&&!strcmp(argv[3],"--sites-only");
+    if(argc!=3&&!sites){fprintf(stderr,"usage: repair input_prefix output_prefix [--sites-only]\n");return 64;}
     uint32_t endian=1;
     if(*(unsigned char*)&endian!=1 || NUM_CODENS!=11)fail("requires frozen little-endian32base ABI");
     const char *exts[]={".keys",".totals",".support",".selector",".coverage",".flanks",".repair.tsv",".repair.json"};
@@ -123,9 +135,9 @@ int main(int argc,char **argv) {
         if(f){fclose(f);fail("output already exists; refusing overwrite");}
     }
     sample s=load(argv[1]);uint64_t segments=0,fills=0,repaired=0,eligible=0;
-    graph g=build_graph(&s,&segments);size_t k=0;
-    FILE *details=create(argv[2],".repair.tsv");
-    if(fprintf(details,"context\teligible\tfilled_left\tfilled_right\tleft_stop\tright_stop\n")<0)fail("header write");
+    graph g=build_graph(&s,&segments,sites);size_t k=0;
+    FILE *details=sites?NULL:create(argv[2],".repair.tsv");
+    if(details&&fprintf(details,"context\teligible\tfilled_left\tfilled_right\tleft_stop\tright_stop\n")<0)fail("header write");
     for(size_t j=0;j<s.nf;j++) {
         flank *f=s.flanks+j;
         while(k<s.n && (s.keys[k]>>20)<f->ctx)++k;
@@ -136,6 +148,7 @@ int main(int argc,char **argv) {
             decode(s.keys[k],f,seq,strong,identity);++eligible;
             uint64_t anchor=reverse_reorder_unituple_by_coden_pattern64(s.keys[k]);
             for(int side=0;side<2;side++) {
+                if(sites && f->depth[side]==UINT64_MAX)continue;
                 added[side]=extend(&g,anchor,side,seq,identity,&reason[side]);
                 for(int i=0;i<64;i++) {
                     int p=(side?96:0)+i;
@@ -147,16 +160,22 @@ int main(int argc,char **argv) {
                 }
             }
             fills+=added[0]+added[1];repaired+=!!(added[0]+added[1]);
+            if(sites){
+                size_t i=eligible-1;
+                s.keys[i]=s.keys[k];s.totals[i]=s.totals[k];
+                memmove(s.support[i],s.support[k],sizeof(s.support[i]));s.flanks[i]=*f;
+            }
         }
-        if(fprintf(details,"%"PRIu64"\t%d\t%u\t%u\t%d\t%d\n",f->ctx,ok,added[0],added[1],reason[0],reason[1])<0)
+        if(details&&fprintf(details,"%"PRIu64"\t%d\t%u\t%u\t%d\t%d\n",f->ctx,ok,added[0],added[1],reason[0],reason[1])<0)
             fail("detail write");
     }
-    if(fclose(details))fail("detail close");
+    if(details&&fclose(details))fail("detail close");
+    if(sites){s.n=s.nf=eligible;((uint64_t*)s.flank_file)[4]=eligible;}
     write_bytes(argv[2],".keys",s.keys,s.n*8);
     write_bytes(argv[2],".totals",s.totals,s.n*4);
     write_bytes(argv[2],".support",s.support,s.n*40);
     write_bytes(argv[2],".flanks",s.flank_file,64+s.nf*80);
-    for(unsigned i=3;i<=4;i++) {
+    for(unsigned i=3;!sites&&i<=4;i++) {
         size_t n;void *v=read_file(argv[1],exts[i],&n);
         write_bytes(argv[2],exts[i],v,n);free(v);
     }

@@ -16,9 +16,11 @@ typedef struct sketch_opt
 	int iolen;	// half outer object length, 0..8
 	int drfold; // dimension reduction fold 2^n , 0..32
 	int kmerocrs;
+	int min_quality; // minimum Phred+33 base quality; 0 disables
 	double npercentile; // dynamic k-mer occurrence threshold percentile, 0 disables
 	int ncap; // maximum effective lower k-mer occurrence threshold, 0 disables
 	bool reads_qc; // infer a read k-mer count range from the frequency distribution
+	bool reads_qc_ordered; // lower bound, context conflict removal, then upper bound
 	int p; // threads counts
 	bool abundance;
 	bool asone;	// treat input genomes as parts of final genome.

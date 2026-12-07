@@ -62,115 +62,92 @@ enum
 
 enum
 {
-	ANI_GROUP_INPUT = 1,
-	ANI_GROUP_MODE,
-	ANI_GROUP_FILTER,
-	ANI_GROUP_REPORT,
-	ANI_GROUP_EXECUTION,
-	ANI_GROUP_AUTO_MODE,
-	ANI_GROUP_AUTOSKETCH
+  ANI_GROUP_INPUT = 1,
+  ANI_GROUP_MODE,
+  ANI_GROUP_FILTER,
+  ANI_GROUP_REPORT,
+  ANI_GROUP_READREF,
+  ANI_GROUP_AUTOSKETCH,
+  ANI_GROUP_EXPERT,
+  ANI_GROUP_SNP
 };
 
 static struct argp_option opt_ani[] =
-	{
-		{0, 0, 0, 0, "Input sketches and auto-ANI lists:", ANI_GROUP_INPUT},
-		{"--estimate-snps", 0, 0, OPTION_DOC, "Estimate SNP differences between two FASTQs or evidence sketches. For paired ends, see ani --estimate-snps --help (--ref-mate, --query-mate).", ANI_GROUP_INPUT},
-		{"ref", 'r', "<SKETCH>", 0, "Reference sketch directory.", ANI_GROUP_INPUT},
-		{"query", 'q', "<SKETCH|FASTA|FASTQ[.gz]>", 0, "Query sketch directory or sequence file.", ANI_GROUP_INPUT},
-		{"qraw", 'x', "<SKETCH|FASTA|FASTQ[.gz]>", 0, "Raw-read query sketch directory or sequence file; enables naive ANI mode.", ANI_GROUP_INPUT},
-		{"reflist", 779, "<FILE>", 0, "Reference FASTA/FASTQ/sketch path list for auto ANI.", ANI_GROUP_INPUT},
-		{"qrylist", 780, "<FILE>", 0, "Query FASTA/FASTQ/sketch path list for auto ANI.", ANI_GROUP_INPUT},
-		{"index", 'i', "<FILE>", OPTION_HIDDEN, "Reserved; currently unused.", 2},
-		//		{"model", 'M', "<FILE>", 0, "specify the trained ani model.", 2},
+{
+    {0, 0, 0, 0, "1. Inputs, output and threads:", ANI_GROUP_INPUT},
+    {"ref", 'r', "<SKETCH>", 0, "Reference-side sketch. Use positional inputs to supply two sequence files.", ANI_GROUP_INPUT},
+    {"query", 'q', "<SKETCH|FASTA|FASTQ[.gz]>", 0, "Query sketch or sequence file for ordinary comparison.", ANI_GROUP_INPUT},
+    {"qraw", 'x', "<SKETCH|FASTA|FASTQ[.gz]>", 0, "Treat the query as unassembled reads: supply reads or a read sketch. Sequence inputs keep competing objects by default.", ANI_GROUP_INPUT},
+    {"pair", 777, 0, 0, "Treat positional inputs as reference then query inputs; optional when -r/-q/--qraw are omitted.", ANI_GROUP_INPUT},
+    {"reflist", 779, "<FILE>", 0, "Reference FASTA/FASTQ/sketch path list for auto ANI.", ANI_GROUP_INPUT},
+    {"qrylist", 780, "<FILE>", 0, "Query FASTA/FASTQ/sketch path list for auto ANI.", ANI_GROUP_INPUT},
+    {"outfile", 'o', "<FILE>", 0, "Output file. [STDOUT]", ANI_GROUP_INPUT},
+    {"threads", 'p', "<INT>", 0, "Number of threads to use.", ANI_GROUP_INPUT},
+    {"index", 'i', "<FILE>", OPTION_HIDDEN, "Reserved; currently unused.", ANI_GROUP_INPUT},
 
-		{0, 0, 0, 0, "ANI mode and conflict handling:", ANI_GROUP_MODE},
-		{"naive", 'v', 0, 0, "Use naive distance/ANI calculation.", ANI_GROUP_MODE},
-		{"ignoreconflict", 778, 0, 0, "Ignore reference-side contexts that contain conflicting objects.", ANI_GROUP_MODE},
+    {0, 0, 0, 0, "2. ANI calculation:", ANI_GROUP_MODE},
+    {"metric", ANI_METRIC_NAME, "<NAME>", 0, "Select the comparison metric [best]: best, recalibrated, ctx-moe, ctx-naive, p_dist, mash, aaf, mash-if-far or aaf-if-far. With --qraw the first four normally use ctx-naive.", ANI_GROUP_MODE},
+    {"naive", 'v', 0, 0, "Use naive distance/ANI calculation.", ANI_GROUP_MODE},
+    {"ignoreconflict", 778, 0, 0, "Ignore reference-side contexts that contain conflicting objects.", ANI_GROUP_MODE},
 
-		{0, 0, 0, 0, "Filtering and metrics:", ANI_GROUP_FILTER},
-		{"afcut", 'f', "<0..1>", 0, "Skip reports with max(Qry_align_fraction, Ref_align_fraction) below this fraction, not percent. [0.5; 0.2 for unassembled/qraw queries]", ANI_GROUP_FILTER},
-		{"anicut", 'n', "<0..1>", 0, "Skip reports with ANI below this fraction; use 0.95, not 95. [0.95]", ANI_GROUP_FILTER},
-		{"metric", ANI_METRIC_NAME, "<NAME>", 0, "Metric: best, recalibrated, ctx-moe, ctx-naive, p_dist, mash, aaf, mash-if-far, or aaf-if-far. Same query-mode fallback rules as -s. [best]", ANI_GROUP_FILTER},
-		{"control", 'c', "<FLOAT>", 0, "Skip duplicated samples with distance below this value. [0]", ANI_GROUP_FILTER},
-		{"ctxcut", 't', "<INT>", 0, "Skip reports with overlapped context count below this value. [3]", ANI_GROUP_FILTER},
-		{"slmetrics", 's', "<+-1..9>", 0, "Metric: Best(1), Recalibrated(2), CtxMoE(3), Naive(4), MashD(5), AafD(6), MashD_if_far(7), AafD_if_far(8), p_dist(9). For unassembled/qraw, 1..4 use Naive. In matrix mode positive reports distance and negative reports ANI; detail prints both. [1]", ANI_GROUP_FILTER},
-		{"max-pdist", ANI_MAX_PDIST, "<FLOAT>", 0, "Close-only detail filter: skip reports with p_dist above this value and allow early stop during compatible scans. [off]", ANI_GROUP_FILTER},
-		{"max-diff-section", ANI_MAX_DIFF_OBJ_SECTION, "<INT>", 0, "Close-only detail filter: skip reports once object-section differences exceed this count. [off]", ANI_GROUP_FILTER},
-		{"unified-metric", ANI_UNIFIED_METRIC, 0, 0, "Expert: in unassembled/qraw mode, honor -s instead of forcing 1..4 to Naive; Best/Recalibrated still fall back when unavailable.", ANI_GROUP_FILTER},
+    {0, 0, 0, 0, "3. Which matches to report:", ANI_GROUP_FILTER},
+    {"anicut", 'n', "<0..1>", 0, "Skip reports with ANI below this fraction; use 0.95, not 95. [0.95]", ANI_GROUP_FILTER},
+    {"afcut", 'f', "<0..1>", 0, "Minimum alignment fraction on at least one side, not sketch subsampling. [0.5; 0.2 with unassembled queries]", ANI_GROUP_FILTER},
+    {"ctxcut", 't', "<INT>", 0, "Minimum number of shared contexts. [3]", ANI_GROUP_FILTER},
+    {"top", 'N', "<INT>", 0, "Report at most top N references per query. [all]", ANI_GROUP_FILTER},
+    {"control", 'c', "<FLOAT>", OPTION_HIDDEN, "Unsupported: never suppressed duplicates.", ANI_GROUP_FILTER},
 
-		{0, 0, 0, 0, "Reporting and output:", ANI_GROUP_REPORT},
-		{"diagonal", 'd', 0, 0, "Set diagonal values.", ANI_GROUP_REPORT},
-		{"exception", 'e', "<INT>", 0, "Missing/low-overlap matrix distance [1]; ANI uses 1-e. Use 2 for unambiguous sentinels (distance 2, ANI -1).", ANI_GROUP_REPORT},
-		{"glist", 'g', "<FILE>", 0, "Sample output file for KSSD set grouping.", ANI_GROUP_REPORT},
-		{"outfmt", 'm', "<0/1/2>", 0, "Output format: detail(0), matrix(1), or triangle(2). [0]", ANI_GROUP_REPORT},
-		{"format", ANI_FORMAT_NAME, "<NAME>", 0, "Output format: detail, matrix, or triangle; alias for -m. [detail]", ANI_GROUP_REPORT},
-		{"values", ANI_OUTPUT_VALUES, "<distance|ani>", 0, "Matrix/triangle values; overrides the sign of -s in any option order. Detail always includes both. [distance]", ANI_GROUP_REPORT},
-		{"outfile", 'o', "<FILE>", 0, "Output file. [STDOUT]", ANI_GROUP_REPORT},
-		{"raw-output", ANI_RAW_OUTPUT, 0, 0, "Skip calibrated/best ANI computation; selected calibrated metrics fall back to raw distances when unavailable.", ANI_GROUP_REPORT},
-		{"estimate-coverage", ANI_ESTIMATE_COVERAGE, 0, 0, "Append abundance-derived coverage/depth columns for --qraw detail output when the query sketch has comblco.a.", ANI_GROUP_REPORT},
-		{"unique-ctx", ANI_UNIQUE_CTX, 0, 0, "Adaptive read-to-reference Naive ANI: use reference-unique contexts when matches cover >=5% of full reference contexts; otherwise full contexts. Requires indexed -r and --qraw; detail only.", ANI_GROUP_MODE},
-		{"unique-ctx-report", ANI_UNIQUE_CTX_REPORT, "<FILE>", 0, "Write additional unfiltered unique-context counts to a new file; alone does not change ANI. Requires indexed -r, --qraw and detail output.", ANI_GROUP_REPORT},
-		{"top", 'N', "<INT>", 0, "Report at most top N references per query. [all]", ANI_GROUP_REPORT},
+    {0, 0, 0, 0, "4. Output layout:", ANI_GROUP_REPORT},
+    {"format", ANI_FORMAT_NAME, "<NAME>", 0, "Output format: detail, matrix, or triangle; alias for -m. [detail]", ANI_GROUP_REPORT},
+    {"values", ANI_OUTPUT_VALUES, "<distance|ani>", 0, "Matrix/triangle values; overrides the sign of -s in any option order. Detail always includes both. [distance]", ANI_GROUP_REPORT},
+    {"diagonal", 'd', 0, 0, "Include self-comparisons on the triangle diagonal.", ANI_GROUP_REPORT},
+    {"exception", 'e', "<INT>", 0, "Missing/low-overlap matrix distance [1]; ANI uses 1-e. Use 2 for unambiguous sentinels (distance 2, ANI -1).", ANI_GROUP_REPORT},
+    {"outfmt", 'm', "<0/1/2>", 0, "Output format: detail(0), matrix(1), or triangle(2). [0]", ANI_GROUP_REPORT},
+    {"glist", 'g', "<FILE>", OPTION_HIDDEN, "Unsupported: never wrote a grouping file.", ANI_GROUP_REPORT},
 
-		{0, 0, 0, 0, "Execution:", ANI_GROUP_EXECUTION},
-		{"threads", 'p', "<INT>", 0, "Number of threads to use.", ANI_GROUP_EXECUTION},
+    {0, 0, 0, 0, "5. Reads compared with an assembled reference:", ANI_GROUP_READREF},
+    {"unique-ctx", ANI_UNIQUE_CTX, 0, 0, "Adaptive read-to-reference Naive ANI: use reference-unique contexts when matches cover >=5% of full reference contexts; otherwise full contexts. Requires indexed -r and --qraw; detail only.", ANI_GROUP_READREF},
+    {"unique-ctx-report", ANI_UNIQUE_CTX_REPORT, "<FILE>", 0, "Write unfiltered unique-context counts to a separate file without changing ANI. Requires indexed -r, --qraw and detail output.", ANI_GROUP_READREF},
+    {"estimate-coverage", ANI_ESTIMATE_COVERAGE, 0, 0, "Append abundance-derived coverage/depth columns for --qraw detail output when the query sketch has comblco.a.", ANI_GROUP_READREF},
 
-		{0, 0, 0, 0, "Direct FASTA/FASTQ/sketch input mode:", ANI_GROUP_AUTO_MODE},
-		{"pair", 777, 0, 0, "Treat positional inputs as reference then query inputs; optional when -r/-q/--qraw are omitted.", ANI_GROUP_AUTO_MODE},
-		{"pipecmd", ANI_SKETCH_PIPECMD, "<cmd>", 0, "Stream each raw input through command; '{}' is replaced by the input path, otherwise the path is appended.", ANI_GROUP_AUTO_MODE},
+    {0, 0, 0, 0, "6. Sketch sequence files during comparison:", ANI_GROUP_AUTOSKETCH},
+    {"DimRdcFold", ANI_SKETCH_DRFOLD, "<INT>", 0, "Keep 1 in 2^F contexts on average. Default without a saved sketch: 8. For ordinary ani, -f means --afcut instead.", ANI_GROUP_AUTOSKETCH},
+    {"LstKmerOcrs", ANI_SKETCH_LST_KMER_OCRS, "<INT>", 0, "Least k-mer occurrence required in FASTQ input. [1]", ANI_GROUP_AUTOSKETCH},
+    {"npercentile", ANI_SKETCH_NPERCENTILE, "<0..1>", 0, "Weighted lower-tail count percentile among k-mers passing --LstKmerOcrs.", ANI_GROUP_AUTOSKETCH},
+    {"ncap", ANI_SKETCH_NCAP, "<INT>", OPTION_HIDDEN, "Cap for effective lower k-mer occurrence cutoff; 0 disables. [0]", ANI_GROUP_AUTOSKETCH},
+    {"readsQC", ANI_SKETCH_READS_QC, 0, 0, "Infer and apply read-count QC filtering.", ANI_GROUP_AUTOSKETCH},
+    {"conflict", ANI_SKETCH_CONFLICT, 0, 0, "Keep conflicting context-objects.", ANI_GROUP_AUTOSKETCH},
+    {"abundance", ANI_SKETCH_ABUNDANCE, 0, 0, "Use abundance-estimation mode.", ANI_GROUP_AUTOSKETCH},
+    {"anno", ANI_SKETCH_ANNO, 0, 0, "Write FASTA/FASTQ header annotations to lcofiles.anno.", ANI_GROUP_AUTOSKETCH},
+    {"asone", ANI_SKETCH_ASONE, 0, 0, "Treat each raw input path as one final genome.", ANI_GROUP_AUTOSKETCH},
+    {"splitmfa", ANI_SKETCH_SPLITMFA, 0, 0, "Treat each multi-FASTA record as one genome.", ANI_GROUP_AUTOSKETCH},
+    {"pipecmd", ANI_SKETCH_PIPECMD, "<cmd>", 0, "Stream each raw input through command; '{}' is replaced by the input path, otherwise the path is appended.", ANI_GROUP_AUTOSKETCH},
+    {"use_coden_ctxobj", ANI_SKETCH_USE_CODEN, 0, 0, "Use the coden context-object structure pattern. [default]", ANI_GROUP_AUTOSKETCH},
+    {"ctxlen", ANI_SKETCH_CTXLEN, "<INT>", 0, "Manual half context length; disables default coden mode.", ANI_GROUP_AUTOSKETCH},
+    {"innerobjlen", ANI_SKETCH_INNEROBJLEN, "<INT>", 0, "Manual inner object length; disables default coden mode.", ANI_GROUP_AUTOSKETCH},
+    {"outerobjlen", ANI_SKETCH_OUTEROBJLEN, "<INT>", 0, "Manual half outer object length; disables default coden mode.", ANI_GROUP_AUTOSKETCH},
 
-		{0, 0, 0, 0, "Auto-sketch options for FASTA/FASTQ inputs:", ANI_GROUP_AUTOSKETCH},
-		{"use_coden_ctxobj", ANI_SKETCH_USE_CODEN, 0, 0, "Use the coden context-object structure pattern. [default]", ANI_GROUP_AUTOSKETCH},
-		{"DimRdcFold", ANI_SKETCH_DRFOLD, "<INT>", 0, "K-mer space downsampling rate 1/2^f. [8]", ANI_GROUP_AUTOSKETCH},
-		{"ctxlen", ANI_SKETCH_CTXLEN, "<INT>", 0, "Manual half context length; disables default coden mode.", ANI_GROUP_AUTOSKETCH},
-		{"outerobjlen", ANI_SKETCH_OUTEROBJLEN, "<INT>", 0, "Manual half outer object length; disables default coden mode.", ANI_GROUP_AUTOSKETCH},
-		{"innerobjlen", ANI_SKETCH_INNEROBJLEN, "<INT>", 0, "Manual inner object length; disables default coden mode.", ANI_GROUP_AUTOSKETCH},
-		{"LstKmerOcrs", ANI_SKETCH_LST_KMER_OCRS, "<INT>", 0, "Least k-mer occurrence required in FASTQ input. [1]", ANI_GROUP_AUTOSKETCH},
-		{"npercentile", ANI_SKETCH_NPERCENTILE, "<0..1>", 0, "Weighted lower-tail count percentile among k-mers passing --LstKmerOcrs.", ANI_GROUP_AUTOSKETCH},
-		{"ncap", ANI_SKETCH_NCAP, "<INT>", OPTION_HIDDEN, "Cap for effective lower k-mer occurrence cutoff; 0 disables. [0]", ANI_GROUP_AUTOSKETCH},
-		{"readsQC", ANI_SKETCH_READS_QC, 0, 0, "Infer and apply read-count QC filtering.", ANI_GROUP_AUTOSKETCH},
-		{"abundance", ANI_SKETCH_ABUNDANCE, 0, 0, "Use abundance-estimation mode.", ANI_GROUP_AUTOSKETCH},
-		{"anno", ANI_SKETCH_ANNO, 0, 0, "Write FASTA/FASTQ header annotations to lcofiles.anno.", ANI_GROUP_AUTOSKETCH},
-		{"conflict", ANI_SKETCH_CONFLICT, 0, 0, "Keep conflicting context-objects.", ANI_GROUP_AUTOSKETCH},
-		{"asone", ANI_SKETCH_ASONE, 0, 0, "Treat each raw input path as one final genome.", ANI_GROUP_AUTOSKETCH},
-		{"splitmfa", ANI_SKETCH_SPLITMFA, 0, 0, "Treat each multi-FASTA record as one genome.", ANI_GROUP_AUTOSKETCH},
-		{0}};
+    {0, 0, 0, 0, "7. Advanced comparison controls:", ANI_GROUP_EXPERT},
+    {"max-pdist", ANI_MAX_PDIST, "<FLOAT>", 0, "Close-only detail filter: skip reports with p_dist above this value and allow early stop during compatible scans. [off]", ANI_GROUP_EXPERT},
+    {"max-diff-section", ANI_MAX_DIFF_OBJ_SECTION, "<INT>", 0, "Close-only detail filter: skip reports once object-section differences exceed this count. [off]", ANI_GROUP_EXPERT},
+    {"raw-output", ANI_RAW_OUTPUT, 0, 0, "Skip calibrated/best ANI computation; selected calibrated metrics fall back to raw distances when unavailable.", ANI_GROUP_EXPERT},
+    {"unified-metric", ANI_UNIFIED_METRIC, 0, 0, "Expert: in unassembled/qraw mode, honor -s instead of forcing 1..4 to Naive; Best/Recalibrated still fall back when unavailable.", ANI_GROUP_EXPERT},
+    {"slmetrics", 's', "<+-1..9>", 0, "Metric: Best(1), Recalibrated(2), CtxMoE(3), Naive(4), MashD(5), AafD(6), MashD_if_far(7), AafD_if_far(8), p_dist(9). For unassembled/qraw, 1..4 use Naive. In matrix mode positive reports distance and negative reports ANI; detail prints both. [1]", ANI_GROUP_EXPERT},
+
+    {0, 0, 0, 0, "8. Optional: estimate SNP differences between two read samples:", ANI_GROUP_SNP},
+    {"--estimate-snps", 0, 0, OPTION_DOC, "Report estimated_snps (count), snp_distance (rate) and snp_identity_proxy when defined. This proxy is not ordinary ANI. Use -r A -q B with compatible SNP sketches, or -r A.fastq --qraw B.fastq with reads; no genome reference is required.", ANI_GROUP_SNP},
+    {"--ref-mate FILE", 0, 0, OPTION_DOC, "Second FASTQ for sample A; specify after -r A.", ANI_GROUP_SNP},
+    {"--query-mate FILE", 0, 0, OPTION_DOC, "Second FASTQ for sample B; specify after --qraw B.", ANI_GROUP_SNP},
+    {"-f0|-f4", 0, 0, OPTION_DOC, "SNP mode: no subsampling or 1-in-16 sampling. Use matching folds. Direct FASTQ default: -f4.", ANI_GROUP_SNP},
+
+    {0}
+};
 
 static char doc_ani[] =
-	"\n"
-	"Estimate average nucleotide identity (ANI)."
-	"\v"
-	"Use -r/-q with sketches or FASTA/FASTQ(.gz) files, -r/--qraw for raw-read query sketches or FASTA/FASTQ(.gz) files, or positional FASTA/FASTQ/sketch inputs.\n"
-	"For --qraw, query sequence files are sketched with conflicting objects kept; reference sketches may be conflict-free or conflict-containing.\n"
-	"Use --ignoreconflict to skip reference-side conflict contexts instead of comparing them.\n"
-	"When -r, -q, and --qraw are omitted, the first positional input is the reference and the rest are queries.\n"
-	"Use --reflist/--qrylist to read reference and query FASTA/FASTQ/sketch paths from files.\n"
-	"If any auto ANI input is a sketch, FASTA/FASTQ inputs are sketched with the first sketch's lcofiles.stat parameters.\n"
-	"If no auto ANI input is a sketch, FASTA/FASTQ inputs use sketch defaults: coden mode and --DimRdcFold 8.\n"
-	"Auto-sketching accepts sketch long options such as --DimRdcFold, --ctxlen, --readsQC, and --conflict.\n"
-	"For sequence files, -q sketches then runs normal sketch ANI; --qraw sketches then runs raw-query ANI.\n"
-	"Direct -q sequence inputs keep conflicts only when --conflict is set; --qraw sequence inputs keep query conflicts by default.\n"
-	"Detail output uses the selected metric schema: Qry, Ref, ANI, Distance, Confidence, Selected_metric, diagnostics, Ref_annotation.\n"
-	"With one sketch and -m1 or -m2, ANI computes a self full matrix or lower triangle.\n"
-	"Use --raw-output to skip calibrated/best ANI computation; selected calibrated fields fall back to raw distances when unavailable.\n"
-	"Reference inverted indexes are auto-created for detail ANI when ref genome count is > KSSD3A_AUTO_REF_INDEX_THRESHOLD [100]; set it to 0 to disable.\n"
-	"Use '-' as one raw input to read FASTA/FASTQ from stdin, or --pipecmd CMD to stream each raw input through a command.\n"
-	"\n"
-	"Examples:\n"
-	"  kssd3a ani -r ref_sketches -q qry_sketches --format matrix --values ani -o ani_matrix.tsv\n"
-	"  kssd3a ani -r ref_sketches -q qry_sketches --metric p_dist -o close_pairs.tsv\n"
-	"  kssd3a ani -r ref_sketches -q qry_sketches -m 0 > ani.tsv\n"
-	"  kssd3a ani -r ref_sketches -q query.fasta.gz -m 0 > ani.tsv\n"
-	"  kssd3a ani -r ref_sketches --qraw raw_read_qry_sketches -m 0 > raw_ani.tsv\n"
-	"  kssd3a ani -r ref_sketches --qraw reads.fastq.gz -m 0 > raw_ani.tsv\n"
-	"  kssd3a ani -q sketches -m2 -s -1 -d > self_ani_triangle.tsv\n"
-	"  kssd3a ani -f0 -n0 -o pair.tsv ref.fasta query.fasta\n"
-	"  samtools fastq reads.bam | kssd3a ani --conflict \\\n"
-	"    ref_read_sketch - -o raw_ani.tsv\n"
-	"  kssd3a ani --conflict --pipecmd 'samtools fastq {}' \\\n"
-	"    ref_read_sketch reads.bam -o raw_ani.tsv\n"
-	"  kssd3a ani --DimRdcFold 8 --reflist refs.txt --qrylist qrys.txt -o ani.tsv\n"
-	"  kssd3a ani ref_sketch query.fasta query_sketch";
+    "Estimate average nucleotide identity between assemblies, reads and assemblies, or two read samples.\n\n"
+    "Examples:\n  kssd3a ani A.fasta B.fasta\n  kssd3a ani -r refs.sketch --qraw reads.fastq.gz\n  kssd3a sketch -o A.reads A.fastq.gz\n  kssd3a ani -r A.reads --qraw B.fastq.gz\n  kssd3a ani -q genomes.sketch --format matrix --values ani\n"
+    "When comparing two read samples, -r identifies the first sample; no genome reference is required.\v"
+    "Mixed sketch and sequence inputs: the first saved sketch supplies the sketch parameters. Use - for one ordinary sequence input from standard input. For a SNP comparison: kssd3a ani --estimate-snps -r A.sketch -q B.sketch -o pair_snps.tsv.";
 
 ani_opt_t ani_opt = {
 	.fmt = 0, // 0:detail, 1:matrix 2: triangle
@@ -310,7 +287,7 @@ static error_t parse_ani(int key, char *arg, struct argp_state *state)
 	}
 	case 'c':
 	{
-		ani_opt.c = parse_nonnegative_double(state, "-c/--control", arg);
+		argp_error(state, "-c/--control is unsupported: no duplicates were suppressed. Review duplicates with kssd3a matrix --format dedup-plan --cut DIST.");
 		break;
 	}
 	case 'e':
@@ -498,7 +475,7 @@ static error_t parse_ani(int key, char *arg, struct argp_state *state)
 	}
 	case 'g':
 	{
-		copy_path_arg(state, "-g/--glist", ani_opt.gl, sizeof(ani_opt.gl), arg);
+		argp_error(state, "-g/--glist is unsupported: ani does not write a grouping file.");
 		break;
 	}
 	case 'd':
@@ -642,7 +619,7 @@ static struct argp argp_ani =
 	{
 		opt_ani,
 		parse_ani,
-			"[-r REF_SKETCH -q QRY | --qraw RAW_QRY | --reflist REF_LIST --qrylist QRY_LIST | [--pair] REF_INPUT QUERY_INPUT... | SELF_SKETCH with -m1/-m2]",
+			"[-r REF_SKETCH {-q QRY | --qraw READS} | --reflist REF_LIST --qrylist QRY_LIST | [--pair] REF_INPUT QUERY_INPUT... | -q SELF_SKETCH --format matrix|triangle]",
 			doc_ani};
 extern const char sorted_comb_ctxgid64obj32[];
 extern void gen_inverted_index4comblco(const char *sketchdir);

@@ -45,15 +45,15 @@ struct arg_sketch
 enum
 {
   SKETCH_GROUP_IO = 1,
+  SKETCH_GROUP_LAYOUT,
   SKETCH_GROUP_PRESET,
-  SKETCH_GROUP_MANUAL,
-  SKETCH_GROUP_FILTERS,
   SKETCH_GROUP_QC,
   SKETCH_GROUP_CONTENT,
-  SKETCH_GROUP_LAYOUT,
   SKETCH_GROUP_INSPECT,
-  SKETCH_GROUP_MODES,
-  SKETCH_GROUP_MODIFY
+  SKETCH_GROUP_MODIFY,
+  SKETCH_GROUP_DEDUP,
+  SKETCH_GROUP_MANUAL,
+  SKETCH_GROUP_SNP
 };
 
 enum
@@ -75,102 +75,87 @@ enum
   SKETCH_DEDUP_STRATEGY = 911,
   SKETCH_UNIQUE_INDEX = 912,
   SKETCH_SEPARATE_OUTPUTS = 913,
-  SKETCH_SAMPLE_NAME = 914
+  SKETCH_SAMPLE_NAME = 914,
+  SKETCH_READS_QC_ORDERED = 915
 };
 
 static struct argp_option opt_sketch[] =
-    {
-        {0, 0, 0, 0, "Input, output, and execution:", SKETCH_GROUP_IO},
-        {"--snp-evidence", 0, 0, OPTION_DOC, "Save read evidence for pairwise SNP estimation. See sketch --snp-evidence --help.", SKETCH_GROUP_IO},
-        {"list", 'l', "FILE", 0, "File containing input sequence paths.", SKETCH_GROUP_IO},
-        {"outdir", 'o', "<path>", 0, "Output directory for result files.", SKETCH_GROUP_IO},
-        {"pipecmd", 'P', "<cmd>", 0, "Stream each input through command; '{}' replaces the path.", SKETCH_GROUP_IO},
-        {"threads", 'p', "<INT>", 0, "Number of threads to use. [1]", SKETCH_GROUP_IO},
+{
+    {0, 0, 0, 0, "1. Input, output and threads:", SKETCH_GROUP_IO},
+    {"outdir", 'o', "<path>", 0, "Write the output sketch to this directory.", SKETCH_GROUP_IO},
+    {"list", 'l', "FILE", 0, "Read input paths from FILE, one per line.", SKETCH_GROUP_IO},
+    {"threads", 'p', "<INT>", 0, "Number of threads to use. [1]", SKETCH_GROUP_IO},
+    {"pipecmd", 'P', "<cmd>", 0, "Stream each input through command; '{}' replaces the path.", SKETCH_GROUP_IO},
 
-        {0, 0, 0, 0, "Sketch preset and downsampling:", SKETCH_GROUP_PRESET},
-        {"use_coden_ctxobj", 'T', 0, 0, "Use coden context-object structure pattern. [default]", SKETCH_GROUP_PRESET},
-        {"DimRdcFold", 'f', "<INT>", 0, "K-mer space downsampling rate 1/2^f. [8]", SKETCH_GROUP_PRESET},
+    {0, 0, 0, 0, "2. Sample grouping:", SKETCH_GROUP_LAYOUT},
+    {"asone", 'a', 0, 0, "Combine all inputs into one sample, e.g. paired FASTQs.", SKETCH_GROUP_LAYOUT},
+    {"sample-name", SKETCH_SAMPLE_NAME, "NAME", 0, "Label one --asone sample; default is the first input path.", SKETCH_GROUP_LAYOUT},
+    {"separate", SKETCH_SEPARATE_OUTPUTS, 0, 0, "Write one sketch directory per input under -o, with query_sketches.txt.", SKETCH_GROUP_LAYOUT},
+    {"splitmfa", 888, 0, 0, "Treat a multi-FASTA file as many genomes.", SKETCH_GROUP_LAYOUT},
 
-        {0, 0, 0, 0, "Manual context-object sizing:", SKETCH_GROUP_MANUAL},
-        {"ctxlen", 'C', "<INT>", 0, "Half context length. [11]", SKETCH_GROUP_MANUAL},
-        {"outerobjlen", 'O', "<INT>", 0, "Half outer object length. [0]", SKETCH_GROUP_MANUAL},
-        {"innerobjlen", 'I', "<INT>", 0, "Inner object length. [0]", SKETCH_GROUP_MANUAL},
+    {0, 0, 0, 0, "3. Sketch sampling and default pattern:", SKETCH_GROUP_PRESET},
+    {"DimRdcFold", 'f', "<INT>", 0, "Keep 1 in 2^F contexts on average. -f0 keeps all; -f4 keeps 1 in 16. Ordinary default: 8.", SKETCH_GROUP_PRESET},
+    {"use_coden_ctxobj", 'T', 0, 0, "Use coden context-object structure pattern. [default]", SKETCH_GROUP_PRESET},
 
-        {0, 0, 0, 0, "Read count thresholds:", SKETCH_GROUP_FILTERS},
-        {"LstKmerOcrs", 'n', "INT", 0, "Least k-mer occurrence required in FASTQ input. [1]", SKETCH_GROUP_FILTERS},
-        {"npercentile", 889, "<0..1>", 0, "Use the weighted lower-tail count percentile among k-mers passing -n; each k-mer contributes its count as weight.", SKETCH_GROUP_FILTERS},
-        {"ncap", 891, "INT", OPTION_HIDDEN, "Cap the effective lower k-mer occurrence cutoff after -n, --npercentile, and --readsQC are combined; 0 disables. [0]", SKETCH_GROUP_FILTERS},
+    {0, 0, 0, 0, "4. Read filtering and quality control:", SKETCH_GROUP_QC},
+    {"LstKmerOcrs", 'n', "INT", 0, "Keep FASTQ k-mers observed at least this many times. [1]", SKETCH_GROUP_QC},
+    {"min-quality", 'Q', "INT", 0, "Minimum Phred+33 quality at every base of a FASTQ k-mer window (0..93). FASTA unchanged. [0: disabled]", SKETCH_GROUP_QC},
+    {"npercentile", 889, "<0..1>", 0, "Use the weighted lower-tail count percentile among k-mers passing -n; each k-mer contributes its count as weight.", SKETCH_GROUP_QC},
+    {"readsQC", 890, 0, 0, "Infer lower and upper count limits from the reads; apply both before checking for competing objects.", SKETCH_GROUP_QC},
+    {"readsQC-ordered", SKETCH_READS_QC_ORDERED, 0, 0, "Apply the lower count limit, discard contexts with competing objects, then apply the upper limit. Incompatible with --conflict, --position, --splitmfa and maintenance modes.", SKETCH_GROUP_QC},
+    {"ncap", 891, "INT", OPTION_HIDDEN, "Cap the effective lower k-mer occurrence cutoff after -n, --npercentile, and --readsQC are combined; 0 disables. [0]", SKETCH_GROUP_QC},
 
-        {0, 0, 0, 0, "Read and sketch QC:", SKETCH_GROUP_QC},
-        {"readsQC", 890, 0, 0, "Infer a count-weighted-median-anchored, negative-binomial-like k-mer count range for read QC and keep only that range.", SKETCH_GROUP_QC},
-        {"sketchQC", 892, 0, 0, "Apply stored lcofiles.qc ranges to an existing abundance sketch.", SKETCH_GROUP_QC},
+    {0, 0, 0, 0, "5. Information to store:", SKETCH_GROUP_CONTENT},
+    {"abundance", 'A', 0, 0, "Save occurrence counts for retained entries.", SKETCH_GROUP_CONTENT},
+    {"conflict", 666, 0, 0, "Keep alternative objects observed for the same read context.", SKETCH_GROUP_CONTENT},
+    {"position", 895, 0, 0, "Write zero-based sequence-stream positions to comblco.position.", SKETCH_GROUP_CONTENT},
+    {"anno", 893, 0, 0, "Write FASTA/FASTQ header annotations to lcofiles.anno.", SKETCH_GROUP_CONTENT},
+    {"nocomputemeta", 894, 0, 0, "Do not write per-input metadata sidecar lcofiles.infilemeta.", SKETCH_GROUP_CONTENT},
 
-        {0, 0, 0, 0, "Sketch content:", SKETCH_GROUP_CONTENT},
-        {"abundance", 'A', 0, 0, "Enable abundance-estimation mode.", SKETCH_GROUP_CONTENT},
-        {"anno", 893, 0, 0, "Write FASTA/FASTQ header annotations to lcofiles.anno.", SKETCH_GROUP_CONTENT},
-        {"nocomputemeta", 894, 0, 0, "Do not write per-input metadata sidecar lcofiles.infilemeta.", SKETCH_GROUP_CONTENT},
-        {"position", 895, 0, 0, "Write zero-based sequence-stream positions to comblco.position.", SKETCH_GROUP_CONTENT},
-        {"conflict", 666, 0, 0, "Keep conflicting context-objects for raw-read sketching.", SKETCH_GROUP_CONTENT},
+    {0, 0, 0, 0, "6. Inspect, index or filter an existing sketch:", SKETCH_GROUP_INSPECT},
+    {"psmp", SKETCH_PRINT_SAMPLES, 0, 0, "List sample names and entry counts.", SKETCH_GROUP_INSPECT},
+    {"psketch", SKETCH_PRINT_SKETCH, 0, 0, "Print sketch content.", SKETCH_GROUP_INSPECT},
+    {"ppos", SKETCH_PRINT_POSITIONS, 0, 0, "Print sketch positions as sample, sketch entry, and zero-based position.", SKETCH_GROUP_INSPECT},
+    {"pindex", SKETCH_PRINT_INDEX, 0, 0, "Print context/genome/object index content.", SKETCH_GROUP_INSPECT},
+    {"index", 'i', "<FILE>", 0, "Build an inverted index for a combined sketch.", SKETCH_GROUP_INSPECT},
+    {"unique-index", SKETCH_UNIQUE_INDEX, "<SKETCH>", 0, "Build a full-reference unique-marker bitset for fast --estimate-coverage.", SKETCH_GROUP_INSPECT},
+    {"sketchQC", 892, 0, 0, "Apply stored QC limits to an existing abundance sketch, not to the reads.", SKETCH_GROUP_INSPECT},
 
-        {0, 0, 0, 0, "Sample layout:", SKETCH_GROUP_LAYOUT},
-        {"asone", 'a', 0, 0, "Treat input genomes as parts of one final genome.", SKETCH_GROUP_LAYOUT},
-        {"sample-name", SKETCH_SAMPLE_NAME, "NAME", 0, "Label one --asone sample; default is the first input path.", SKETCH_GROUP_LAYOUT},
-        {"separate", SKETCH_SEPARATE_OUTPUTS, 0, 0, "Write one sketch directory per input under -o, with query_sketches.txt.", SKETCH_GROUP_LAYOUT},
-        {"splitmfa", 888, 0, 0, "Treat a multi-FASTA file as many genomes.", SKETCH_GROUP_LAYOUT},
+    {0, 0, 0, 0, "7. Modify an existing sketch:", SKETCH_GROUP_MODIFY},
+    {"append", 778, 0, 0, "Append sketches; with -o writes a copy, without -o modifies the first sketch.", SKETCH_GROUP_MODIFY},
+    {"keep", SKETCH_KEEP_SAMPLES, "<FILE>", 0, "Keep only listed samples; with -o writes a copy, without -o modifies the first sketch.", SKETCH_GROUP_MODIFY},
+    {"remove", 896, "<FILE>", 0, "Remove listed samples; with -o writes a copy, without -o modifies the first sketch.", SKETCH_GROUP_MODIFY},
+    {"drop-position", SKETCH_DROP_POSITION, 0, 0, "Drop comblco.position while writing --keep, --remove, or --dedup output.", SKETCH_GROUP_MODIFY},
+    {"merge", 777, 0, OPTION_HIDDEN, "Deprecated alias for --append copy mode.", SKETCH_GROUP_MODIFY},
 
-        {0, 0, 0, 0, "Inspection modes:", SKETCH_GROUP_INSPECT},
-        {"psmp", SKETCH_PRINT_SAMPLES, 0, 0, "Print sample names and sketch-entry counts.", SKETCH_GROUP_INSPECT},
-        {"psketch", SKETCH_PRINT_SKETCH, 0, 0, "Print sketch content.", SKETCH_GROUP_INSPECT},
-        {"pindex", SKETCH_PRINT_INDEX, 0, 0, "Print context/genome/object index content.", SKETCH_GROUP_INSPECT},
-        {"ppos", SKETCH_PRINT_POSITIONS, 0, 0, "Print sketch positions as sample, sketch entry, and zero-based position.", SKETCH_GROUP_INSPECT},
+    {0, 0, 0, 0, "8. Remove near-duplicate samples:", SKETCH_GROUP_DEDUP},
+    {"dedup", SKETCH_DEDUP_SAMPLES, "<DIST>", 0, "Keep representatives of pairs with distance below DIST that pass the overlap thresholds. Use -o to write a copy.", SKETCH_GROUP_DEDUP},
+    {"metric", SKETCH_DEDUP_METRIC, "<METRIC|EXPR>", 0, "Distance measure for --dedup only [ctx-moe]. Also accepts quoted A&B or A|B.", SKETCH_GROUP_DEDUP},
+    {"dedup-strategy", SKETCH_DEDUP_STRATEGY, "<greedy|full-linkage>", 0, "greedy: each removed sample must match its representative (default); full-linkage: every pair in the group must pass.", SKETCH_GROUP_DEDUP},
+    {"dedup-max-afcut", SKETCH_DEDUP_MAX_AFCUT, "<FLOAT>", 0, "Require at least this fraction of either sample's contexts to be shared. [0.8]", SKETCH_GROUP_DEDUP},
+    {"dedup-ctxcut", SKETCH_DEDUP_CTXCUT, "<INT>", 0, "Require at least this many shared contexts for --dedup. [0]", SKETCH_GROUP_DEDUP},
+    {"dedup-index", SKETCH_DEDUP_INDEX, 0, 0, "Use an existing inverted index to nominate --dedup candidate pairs.", SKETCH_GROUP_DEDUP},
+    {"dedup-index-max-ctx-freq", SKETCH_DEDUP_INDEX_MAX_CTX_FREQ, "<INT>", 0, "Indexed --dedup: skip context groups above this frequency. [256]", SKETCH_GROUP_DEDUP},
+    {"dedup-index-min-votes", SKETCH_DEDUP_INDEX_MIN_VOTES, "<INT>", 0, "Indexed --dedup: exact-score pairs with at least this many sampled votes. [1]", SKETCH_GROUP_DEDUP},
+    {"dedup-index-sample-step", SKETCH_DEDUP_INDEX_SAMPLE_STEP, "<INT>", 0, "Indexed --dedup: use every Nth query context for candidate nomination. [1]", SKETCH_GROUP_DEDUP},
 
-        {0, 0, 0, 0, "Maintenance modes:", SKETCH_GROUP_MODES},
-        {"index", 'i', "<FILE>", 0, "Build an inverted index for a combined sketch.", SKETCH_GROUP_MODES},
-        {"unique-index", SKETCH_UNIQUE_INDEX, "<SKETCH>", 0, "Build a full-reference unique-marker bitset for fast --estimate-coverage.", SKETCH_GROUP_MODES},
-        {"merge", 777, 0, OPTION_HIDDEN, "Deprecated alias for --append copy mode.", SKETCH_GROUP_MODIFY},
-        {"append", 778, 0, 0, "Append sketches; with -o writes a copy, without -o modifies the first sketch.", SKETCH_GROUP_MODIFY},
-        {"remove", 896, "<FILE>", 0, "Remove listed samples; with -o writes a copy, without -o modifies the first sketch.", SKETCH_GROUP_MODIFY},
-        {"keep", SKETCH_KEEP_SAMPLES, "<FILE>", 0, "Keep only listed samples; with -o writes a copy, without -o modifies the first sketch.", SKETCH_GROUP_MODIFY},
-        {"drop-position", SKETCH_DROP_POSITION, 0, 0, "Drop comblco.position while writing --keep, --remove, or --dedup output.", SKETCH_GROUP_MODIFY},
-        {"dedup", SKETCH_DEDUP_SAMPLES, "<DIST>", 0, "Deduplicate samples with distance < DIST; with -o can build from FASTA/FASTQ or write a sketch copy.", SKETCH_GROUP_MODIFY},
-        {"dedup-strategy", SKETCH_DEDUP_STRATEGY, "<greedy|full-linkage>", 0, "Dedup grouping strategy: greedy representative-neighbor or full-linkage clique. [greedy]", SKETCH_GROUP_MODIFY},
-        {"dedup-max-afcut", SKETCH_DEDUP_MAX_AFCUT, "<FLOAT>", 0, "Require max pairwise context alignment fraction for --dedup. [0.8]", SKETCH_GROUP_MODIFY},
-        {"dedup-ctxcut", SKETCH_DEDUP_CTXCUT, "<INT>", 0, "Require at least this many shared contexts for --dedup. [0]", SKETCH_GROUP_MODIFY},
-        {"dedup-index", SKETCH_DEDUP_INDEX, 0, 0, "Use an existing inverted index to nominate --dedup candidate pairs.", SKETCH_GROUP_MODIFY},
-        {"dedup-index-max-ctx-freq", SKETCH_DEDUP_INDEX_MAX_CTX_FREQ, "<INT>", 0, "Indexed --dedup: skip context groups above this frequency. [256]", SKETCH_GROUP_MODIFY},
-        {"dedup-index-min-votes", SKETCH_DEDUP_INDEX_MIN_VOTES, "<INT>", 0, "Indexed --dedup: exact-score pairs with at least this many sampled votes. [1]", SKETCH_GROUP_MODIFY},
-        {"dedup-index-sample-step", SKETCH_DEDUP_INDEX_SAMPLE_STEP, "<INT>", 0, "Indexed --dedup: use every Nth query context for candidate nomination. [1]", SKETCH_GROUP_MODIFY},
-        {"metric", SKETCH_DEDUP_METRIC, "<METRIC|EXPR>", 0, "Distance metric for --dedup; quoted A&B requires both, A|B allows either. [ctx-moe]", SKETCH_GROUP_MODIFY},
-        {0}
-    };
+    {0, 0, 0, 0, "9. Advanced: customize the context-object pattern:", SKETCH_GROUP_MANUAL},
+    {"ctxlen", 'C', "<INT>", 0, "Manual pattern: context bases on each side. [11]", SKETCH_GROUP_MANUAL},
+    {"innerobjlen", 'I', "<INT>", 0, "Manual pattern: object bases between context segments. [0]", SKETCH_GROUP_MANUAL},
+    {"outerobjlen", 'O', "<INT>", 0, "Manual pattern: outer object bases per side. [0]", SKETCH_GROUP_MANUAL},
+
+    {0, 0, 0, 0, "10. Optional: prepare reads for SNP estimation:", SKETCH_GROUP_SNP},
+    {"--snp-quick", 0, 0, OPTION_DOC, "Reuse each sketch across comparisons. Keep the original FASTQs accessible: some pairs need additional read evidence.", SKETCH_GROUP_SNP},
+    {"--snp-cache", 0, 0, OPTION_DOC, "Compare without reopening FASTQs. Saves evidence up front; use a cache for both samples. Experimental.", SKETCH_GROUP_SNP},
+    {"--snp-evidence", 0, 0, OPTION_DOC, "Save an ordinary sketch and SNP evidence together; also supports the earlier evidence format.", SKETCH_GROUP_SNP},
+
+    {0}
+};
 static char doc_sketch[] =
-    "\n"
-    "Create sketches from FASTA/FASTQ sequences, modify sketches, or build indexes."
-    "\v"
-    "Use '-' as one input to read FASTA/FASTQ from stdin.\n"
-    "Use --pipecmd CMD to stream each input through a command; '{}' is replaced by the input path, otherwise the path is appended.\n"
-    "\n"
-    "Examples:\n"
-    "  kssd3a sketch -o ref_sketches refs/*.fasta\n"
-    "  kssd3a sketch -f8 -p8 -o qry_sketches queries/*.fq.gz\n"
-    "  kssd3a sketch -T -f8 --separate -o query_batch queries/*.fq.gz\n"
-    "  samtools fastq reads.bam | kssd3a sketch --conflict -o reads_sketch -\n"
-    "  kssd3a sketch --pipecmd 'samtools fastq {}' --conflict \\\n"
-    "    -o reads_sketch reads.bam\n"
-    "  kssd3a sketch --psmp ref_sketches\n"
-    "  kssd3a sketch --ppos positioned_sketches\n"
-    "  kssd3a sketch -f8 -C9 -O3 -I3 -p8 -o custom_sketches genomes/*.fasta\n"
-    "  kssd3a sketch -i ref_sketches\n"
-    "  kssd3a sketch --append -o merged_sketches base_sketch add_sketch\n"
-    "  kssd3a sketch --append base_sketch add_sketch\n"
-    "  kssd3a sketch --remove remove_names.txt -o filtered_sketch ref_sketches\n"
-    "  kssd3a sketch --remove remove_names.txt ref_sketches\n"
-    "  kssd3a sketch --keep keep_names.txt -o kept_sketch ref_sketches\n"
-    "  kssd3a sketch --keep keep_names.txt ref_sketches\n"
-    "  kssd3a sketch --dedup 0.001 --metric ctx-moe -o dedup_ref ref_sketches\n"
-    "  kssd3a sketch --dedup 0.0001 --metric ctx-naive --dedup-max-afcut 0.8 ref_sketches\n"
-    "  kssd3a sketch --dedup 0.001 ref_sketches\n"
-    "  kssd3a sketch --dedup 0.001 -o dedup_sketch genomes/*.fasta";
+    "Create sketches from FASTA or FASTQ files, or inspect and modify an existing sketch.\n\n"
+    "Examples:\n  kssd3a sketch -o genomes A.fasta B.fasta\n  kssd3a sketch --asone -o sample_A A_R1.fq.gz A_R2.fq.gz\n"
+    "Use - as an ordinary input to read from standard input.\v"
+    "SNP sketches: use -f0 or -f4 (default); match folds across samples. Quick and cache require FASTQ files and a new -o directory. Use --asone for paired files. They do not accept ordinary read filters such as -n, -Q or --readsQC. See kssd3a examples for comparisons.";
 
 static int parse_int_range(struct argp_state *state, const char *option_name,
                            const char *arg, int min_value, int max_value)
@@ -229,9 +214,11 @@ sketch_opt_t sketch_opt = {
     .iolen = 0,
     .drfold = 8,
     .kmerocrs = 1,
+    .min_quality = 0,
     .npercentile = 0.0,
     .ncap = 0,
     .reads_qc = false,
+    .reads_qc_ordered = false,
     .asone = 0,    // treat input genomes as parts of final genome.
     .separate_outputs = false,
     .p = 1,         // threads num: p
@@ -339,9 +326,17 @@ static error_t parse_sketch(int key, char *arg, struct argp_state *state)
     sketch_opt.npercentile = parse_double_range(state, "--npercentile", arg, 0.0, 1.0);
     break;
   }
+  case 'Q':
+  {
+    sketch_opt.min_quality = parse_int_range(state, "-Q/--min-quality", arg, 0, 93);
+    break;
+  }
   case 890:
+  case SKETCH_READS_QC_ORDERED:
   {
     sketch_opt.reads_qc = true;
+    if (key == SKETCH_READS_QC_ORDERED)
+      sketch_opt.reads_qc_ordered = true;
     if (sketch_opt.kmerocrs < 2)
       sketch_opt.kmerocrs = 2;
     break;
@@ -581,6 +576,9 @@ static error_t parse_sketch(int key, char *arg, struct argp_state *state)
                      + (sketch_opt.unique_index[0] != '\0' ? 1 : 0);
     if (mode_count > 1)
       argp_error(state, "Use only one of --merge, --append, --remove, --keep, --dedup, --sketchQC, --psmp/--psketch/--pindex/--ppos, -i/--index, or --unique-index.");
+    if (sketch_opt.reads_qc_ordered &&
+        (mode_count != 0 || sketch_opt.split_mfa || sketch_opt.conflict || sketch_opt.position))
+      argp_error(state, "--readsQC-ordered requires raw-input sketching without --conflict, --position, --splitmfa, or maintenance/inspection modes");
     if (sketch->sample_name && (!sketch_opt.asone || mode_count != 0 ||
                               sketch_opt.split_mfa || sketch_opt.separate_outputs))
       argp_error(state, "--sample-name requires raw-input --asone mode without --splitmfa or --separate");
@@ -691,6 +689,9 @@ static error_t parse_sketch(int key, char *arg, struct argp_state *state)
         sketch_opt.dedup_source = sketch_opt.outdir;
       }
     }
+    if (sketch_opt.min_quality > 0 &&
+        (sketch_opt.split_mfa || (mode_count != 0 && !sketch_opt.dedup_raw_build_from_inputs)))
+      argp_error(state, "--min-quality requires raw-input sketching without --splitmfa or sketch maintenance/inspection modes");
     if (sketch_opt.print_mode)
     {
       if (sketch->outdir_seen)

@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Speed up native SNP evidence collection and direct FASTQ comparisons without
+  changing the estimator, the output columns, or the saved evidence format.
+
 ## 3.3.0-rc.1 (Pre-release)
 
 - Add experimental read-to-read SNP estimation on Linux. Run

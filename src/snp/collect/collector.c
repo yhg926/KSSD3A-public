@@ -16,7 +16,12 @@
 KSEQ_INIT(gzFile, gzread)
 enum { NS=11, PAGE_BITS=16, PAGE_SIZE=1<<PAGE_BITS };
 #ifndef MAX_KEYS
+#ifdef SNP_CACHE_COUNTS
+/* Compact statistics, without interior state. Grow only as keys arrive. */
+#define MAX_KEYS (1u<<28)
+#else
 #define MAX_KEYS (1u<<27)
+#endif
 #endif
 typedef struct { uint64_t key; uint32_t n, ix; uint64_t qref; uint32_t first_read, starts_flag; } record;
 _Static_assert(sizeof(record)==32,"compact record layout");
@@ -26,6 +31,8 @@ static quality_arena qualities;
 typedef struct { double value[NS]; interior_state interior; } statistics;
 static record *rec;
 static uint32_t *slots;
+static unsigned output_fold;
+static double (**compact_pages)[NS];
 static statistics **pages;
 static size_t used, capacity, nslots, repeated, page_count;
 static double pc[94], odds[94];
@@ -35,7 +42,7 @@ static int base(unsigned char c) {
     case 'G':case 'g':return 2;case 'T':case 't':return 3;default:return -1;}
 }
 static statistics *stat_record(uint32_t ix) { return &pages[(ix-1)>>PAGE_BITS][(ix-1)&(PAGE_SIZE-1)]; }
-static double *stats(uint32_t ix) { return stat_record(ix)->value; }
+static double *stats(uint32_t ix) { return output_fold==4 ? compact_pages[(ix-1)>>PAGE_BITS][(ix-1)&(PAGE_SIZE-1)] : stat_record(ix)->value; }
 static interior_state first_interior(const record *r) {
     interior_state s={0};
     uint32_t starts=r->starts_flag&UINT32_C(0x7fffffff);
@@ -49,6 +56,12 @@ static interior_state first_interior(const record *r) {
 static uint32_t allocate_stats(void) {
     if(repeated>=UINT32_MAX)die("statistics index overflow");
     if(!(repeated&(PAGE_SIZE-1))) {
+        if(output_fold==4){
+            void *p=realloc(compact_pages,(page_count+1)*sizeof(*compact_pages));if(!p)die("page index allocation");
+            compact_pages=p;compact_pages[page_count]=calloc(PAGE_SIZE,sizeof(**compact_pages));
+            if(!compact_pages[page_count])die("compact statistics allocation");
+            ++page_count;return (uint32_t)++repeated;
+        }
         void *p=realloc(pages,(page_count+1)*sizeof(*pages));if(!p)die("page index allocation");pages=p;
         pages[page_count]=calloc(PAGE_SIZE,sizeof(statistics));if(!pages[page_count])die("statistics allocation");
         ++page_count;
@@ -103,7 +116,6 @@ static void put(FILE *f,const void *p,size_t n) {if(fwrite(p,1,n,f)!=n)die("outp
 
 #include "../events/calls_emit.h"
 
-static unsigned output_fold;
 static void emit(size_t first,size_t last,uint64_t total,FILE **files) {
     uint64_t nb[10][4]={{0}},major=0,runner=0;
     double qb[10][4]={{0}},h=0;
@@ -155,12 +167,59 @@ static void emit(size_t first,size_t last,uint64_t total,FILE **files) {
 #include "unified_emit.h"
 #include "dual_flank_counts.h"
 #include "../events/phase_counts.h"
+#ifdef SNP_CACHE_COUNTS
+#include "cache_repeat_gate.h"
+#endif
 void collected_route(const char *, unsigned);
+void collected_cache_route(const char *, unsigned);
+#if defined(SNP_DEFER_PHASE) && !defined(SNP_PHASE_ONLY)
+#include <sys/stat.h>
+static int can_replay(int argc, char **argv) {
+    struct stat st;
+    for(int i=3;i<argc;i++)
+        if(stat(argv[i], &st) || !S_ISREG(st.st_mode))return 0;
+    return 1;
+}
+/* Saturated counts are upper bounds: hash collisions retain extra work,
+   never discard a context that could reach four independent reads. */
+#define GATE_MASK ((1u << 27) - 1)
+static uint8_t *fl_gate;
+static void prepare_gate(int argc,char **argv,uint64_t mask) {
+    fl_gate=calloc((size_t)GATE_MASK+1,1);
+    if(!fl_gate)die("flank prescreen allocation");
+    for(int arg=3;arg<argc;arg++){
+        gzFile f=gzopen(argv[arg],"rb");if(!f)die("prescreen input open");
+        gzbuffer(f,4u<<20);
+        kseq_t *seq=kseq_init(f);if(!seq)die("prescreen reader allocation");
+        int st;
+        while((st=kseq_read(seq))>=0){
+            uint64_t fw=0,rv=0;unsigned valid=0;
+            for(size_t i=0;i<seq->seq.l;i++){
+                int b=base(seq->seq.s[i]);
+                if(b<0){fw=rv=valid=0;continue;}
+                fw=fw<<2|(unsigned)b;rv=rv>>2|(uint64_t)(b^3)<<62;
+                if(valid<32&&++valid<32)continue;
+                uint64_t a=fw&mask,c=rv&mask;
+                if(a!=c){
+                    uint8_t *v=fl_gate+(mix64(a<c?a:c)&GATE_MASK);
+                    if(*v<4)++*v;
+                }
+            }
+        }
+        int ze;gzerror(f,&ze);if(st!=-1||(ze!=Z_OK&&ze!=Z_STREAM_END))die("prescreen invalid FASTQ");
+        kseq_destroy(seq);if(gzclose(f)!=Z_OK)die("prescreen close");
+    }
+}
+#endif
 int main(int argc,char **argv) {
     if(argc<4){fprintf(stderr,"usage: consensus_features fold prefix reads.fastq.gz [mates...]\n");return 64;}
     char *end;long fold=strtol(argv[1],&end,10);if(end==argv[1]||*end||fold<0||fold>24)return 64;
     if(fold!=0 && fold!=4)return 64;
+#if defined(SNP_PHASE_ONLY) || defined(SNP_CACHE_COUNTS)
+    output_fold=4; /* Suppress local-only fields; actual sampling still uses fold. */
+#else
     output_fold=(unsigned)fold;
+#endif
     if(NUM_CODENS!=11)die("requires frozen 32-base pattern");
     uint32_t endian=1;if(*(uint8_t*)&endian!=1)die("requires little endian output");
     uint64_t mask=generate_coden_pattern64();uint32_t filter=UINT32_MAX>>fold;
@@ -170,13 +229,21 @@ int main(int argc,char **argv) {
         interior_error[q]=powl(10.L,-(long double)q/10.L);
     }
     uint64_t reads=0,bases=0,windows=0,sampled=0;
+#ifdef SNP_CACHE_COUNTS
+    prepare_repeat_gate(argc,argv,mask,filter);
+#endif
+#if defined(SNP_DEFER_PHASE) && !defined(SNP_PHASE_ONLY)
+    if(!fold && can_replay(argc,argv))prepare_gate(argc,argv,mask);
+#endif
     for(int arg=3;arg<argc;arg++) {
         gzFile f=gzopen(argv[arg],"rb");if(!f)die("input open");gzbuffer(f,4u<<20);
         kseq_t *seq=kseq_init(f);if(!seq)die("reader allocation");int status;
         while((status=kseq_read(seq))>=0){
             if(seq->qual.l!=seq->seq.l)die("FASTQ quality required");
             quality_new_read(&qualities);
+#ifndef SNP_CACHE_COUNTS
             fl_begin(seq->seq.s,seq->seq.l);
+#endif
             ph_begin();
             ++reads;bases+=seq->seq.l;uint64_t fw=0,rv=0;unsigned valid=0;
             if(reads>UINT32_MAX)die("interior read-record counter overflow");
@@ -187,18 +254,30 @@ int main(int argc,char **argv) {
             for(size_t pos=0;pos<seq->seq.l;pos++){
                 int qvalue=(unsigned char)seq->qual.s[pos]-33;
                 if(qvalue<0||qvalue>93)die("invalid Phred+33");
-                errors+=interior_error[qvalue];
-                if(pos>=32)errors-=interior_error[(unsigned char)seq->qual.s[pos-32]-33];
+                if(!output_fold)errors+=interior_error[qvalue];
+                if(!output_fold && pos>=32)errors-=interior_error[(unsigned char)seq->qual.s[pos-32]-33];
                 int b=base((unsigned char)seq->seq.s[pos]);
-                ph_base(b,qvalue);
+
+#if !defined(SNP_DEFER_PHASE) && !defined(SNP_CACHE_COUNTS)
+    ph_base(b,qvalue);
+#endif
                 if(b<0){fw=rv=0;valid=0;continue;}
                 fw=(fw<<2)|(unsigned)b;rv=(rv>>2)|((uint64_t)(b^3)<<62);
                 if(valid<32&&++valid<32)continue;
                 ++windows;int forward=(fw&mask)<(rv&mask);uint64_t canonical=forward?fw:rv;
-                if((uint32_t)mix64(canonical&mask)>filter)continue;
+                uint64_t context_hash=mix64(canonical&mask);
+                if((uint32_t)context_hash>filter)continue;
                 ++sampled;
+#ifdef SNP_CACHE_COUNTS
+                if(!rg_possible(context_hash))continue;
+#endif
+#if defined(SNP_DEFER_PHASE) && !defined(SNP_PHASE_ONLY)
+                if (!fl_gate || (fw&mask)==(rv&mask) || fl_gate[mix64(canonical&mask)&GATE_MASK]>=4)
+#endif
+#ifndef SNP_CACHE_COUNTS
                 fl_observe(reorder_unituple_by_coden_pattern64(canonical)>>20,
                     (uint32_t)(pos-31),forward,(fw&mask)==(rv&mask));
+#endif
                 record *r=lookup(reorder_unituple_by_coden_pattern64(canonical));
                 if(r->n==UINT32_MAX)die("abundance overflow");
                 int is_interior=pos-31>64&&seq->seq.l-pos-1>64;
@@ -211,13 +290,14 @@ int main(int argc,char **argv) {
                     if(r->n==1){
                         uint8_t q[32];quality_load(&qualities,r->qref,q);
                         r->ix=allocate_stats();accumulate(stats(r->ix),q);
-                        stat_record(r->ix)->interior=first_interior(r);
+                        if(!output_fold)stat_record(r->ix)->interior=first_interior(r);
                     }
                     uint8_t qs[32];
                     for(int j=0;j<32;j++)qs[j]=(uint8_t)((unsigned char)seq->qual.s[pos-31+(forward?j:31-j)]-33);
                     accumulate(stats(r->ix),qs);
                 }
                 ++r->n;
+                if(output_fold)continue;
                 if((fw&mask)==(rv&mask))
                     interior_add(interior_tie(canonical,1),(uint32_t)reads,expected,is_interior,errors);
                 else if(r->n>1)
@@ -228,6 +308,12 @@ int main(int argc,char **argv) {
         kseq_destroy(seq);if(gzclose(f)!=Z_OK)die("input close");
     }
     free(slots);
+#ifdef SNP_CACHE_COUNTS
+    free(rg_twice[0]);free(rg_twice[1]);
+#endif
+#if defined(SNP_DEFER_PHASE) && !defined(SNP_PHASE_ONLY)
+    free(fl_gate);
+#endif
     struct timespec t0,t1;clock_gettime(CLOCK_MONOTONIC,&t0);
     if(used>1)radix_sort_collector(rec,rec+used);
     clock_gettime(CLOCK_MONOTONIC,&t1);
@@ -246,8 +332,8 @@ int main(int argc,char **argv) {
     global_begin(argv[2],global_header);
     FILE *qc=out(argv[2],".coverage");put(qc,header,sizeof header);
     if(fclose(qc))die("coverage output close");
-    if(fold==0)call_output=out(argv[2],".calls");
-    FILE *files[5]={out(argv[2],".keys"),out(argv[2],".totals"),out(argv[2],".support"),out(argv[2],".selector"),fold==0?out(argv[2],".interior"):NULL};
+    if(output_fold==0)call_output=out(argv[2],".calls");
+    FILE *files[5]={out(argv[2],".keys"),out(argv[2],".totals"),out(argv[2],".support"),out(argv[2],".selector"),output_fold==0?out(argv[2],".interior"):NULL};
     size_t emitted=0,contexts=0;
     for(size_t first=0;first<used;){
         size_t last=first;uint64_t total=0,ctx=rec[first].key>>20;
@@ -260,12 +346,21 @@ int main(int argc,char **argv) {
     fprintf(stderr,"{\"reads\":%llu,\"bases\":%llu,\"valid_windows\":%llu,\"sampled_occurrences\":%llu,\"raw_keys\":%zu,\"repeated_keys\":%zu,\"emitted_keys\":%zu,\"eligible_contexts\":%zu,\"record_bytes\":%zu,\"stats_per_key\":11,\"feature_bytes_per_context\":64}\n",
         (unsigned long long)reads,(unsigned long long)bases,(unsigned long long)windows,(unsigned long long)sampled,
         used,repeated,emitted,contexts,sizeof(record));
-    if(fold==0)call_close(argv[2],contexts);
+    if(output_fold==0)call_close(argv[2],contexts);
     global_close();
+#ifndef SNP_CACHE_COUNTS
     fl_finish(argv[2],(unsigned)fold);
-    for(size_t i=0;i<page_count;i++)free(pages[i]);
+#endif
+    for(size_t i=0;i<page_count;i++){if(output_fold)free(compact_pages[i]);else free(pages[i]);}free(compact_pages);
     free(pages);free(rec);quality_destroy(&qualities);kh_destroy(interior_ties,interior_ties);
+
+#if !defined(SNP_DEFER_PHASE) && !defined(SNP_CACHE_COUNTS)
     ph_finish(argv[2],(unsigned)fold);
+#endif
+#ifdef SNP_CACHE_COUNTS
+    collected_cache_route(argv[2],(unsigned)fold);
+#else
     collected_route(argv[2],(unsigned)fold);
+#endif
     return 0;
 }

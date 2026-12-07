@@ -56,44 +56,14 @@ static uint64_t ph_canonical_hash(ph_word x) {
     ph_word reverse = ph_reverse(x);
     return ph_hash(x < reverse ? x : reverse);
 }
-static void ph_grow(void) {
-    size_t next = ph_slots ? ph_slots * 2 : 1024;
-    if (next > PH_MAX_SLOTS) ph_die("fingerprint capacity exceeded");
-    uint64_t *keys = calloc(next, sizeof(*keys));
-    uint32_t *counts = calloc(next, sizeof(*counts));
-    if (!keys || !counts) ph_die("fingerprint allocation");
-    for (size_t i = 0; i < ph_slots; ++i) if (ph_counts[i]) {
-        size_t pos = ph_keys[i] & (next - 1);
-        while (counts[pos]) pos = (pos + 1) & (next - 1);
-        keys[pos] = ph_keys[i]; counts[pos] = ph_counts[i];
-    }
-    free(ph_keys); free(ph_counts);
-    ph_keys = keys; ph_counts = counts; ph_slots = next;
-}
-static void ph_add(uint64_t key) {
-    if (!ph_slots) ph_grow();
-    size_t pos = key & (ph_slots - 1);
-    while (ph_counts[pos] && ph_keys[pos] != key) pos = (pos + 1) & (ph_slots - 1);
-    if (!ph_counts[pos]) {
-        if ((ph_used + 1) * 4 > ph_slots * 3) {
-            ph_grow(); pos = key & (ph_slots - 1);
-            while (ph_counts[pos]) pos = (pos + 1) & (ph_slots - 1);
-        }
-        ph_keys[pos] = key; ++ph_used;
-    }
-    if (ph_counts[pos] == UINT32_MAX || ph_observations == UINT64_MAX) ph_die("count overflow");
-    ++ph_counts[pos]; ++ph_observations;
-}
+#include "../collect/packed_counts.h"
 static void ph_begin(void) { ph_fw = ph_rv = 0; ph_valid = ph_bad = ph_next = 0; }
 static void ph_base(int base_value, int quality) {
-    if (base_value < 0) { ph_begin(); return; }
-    if (ph_valid >= 63) ph_bad -= ph_low[ph_next];
-    ph_low[ph_next] = quality < 20;
-    ph_bad += ph_low[ph_next]; ph_next = (ph_next + 1) % 63;
+    if(base_value<0||quality<20){ph_valid=0;ph_fw=ph_rv=0;return;}
     ph_fw = ((ph_fw << 2) | (unsigned)base_value) & (((ph_word)1 << 126) - 1);
     ph_rv = (ph_rv >> 2) | ((ph_word)(base_value ^ 3) << 124);
     if (ph_valid < 63) ++ph_valid;
-    if (ph_valid == 63 && !ph_bad) ph_add(ph_hash(ph_fw < ph_rv ? ph_fw : ph_rv));
+    if (ph_valid == 63) ph_add(ph_hash(ph_fw < ph_rv ? ph_fw : ph_rv));
 }
 static int ph_order(const void *a, const void *b) {
     uint64_t x = ((const ph_entry *)a)->key, y = ((const ph_entry *)b)->key;
@@ -107,32 +77,72 @@ static void ph_write(gzFile out, const void *data, size_t bytes) {
         p += n; bytes -= n;
     }
 }
-static void ph_finish(const char *prefix, unsigned fold) {
-    double stage_start = ph_seconds();
-    ph_entry *items = ph_used ? malloc(ph_used * sizeof(*items)) : NULL;
-    if (ph_used && !items) ph_die("sort allocation");
-    size_t n = 0;
-    for (size_t i = 0; i < ph_slots; ++i) if (ph_counts[i])
-        items[n++] = (ph_entry){ph_keys[i], ph_counts[i], 0};
-    if (n != ph_used) ph_die("internal entry count");
-    free(ph_keys); free(ph_counts); ph_keys = NULL; ph_counts = NULL;
-    double converted = ph_seconds();
-    if (n) radix_sort_phase_records(items, items + n);
-    double sorted = ph_seconds();
-    size_t length = strlen(prefix) + 16;
-    char *path = malloc(length); if (!path) ph_die("path allocation");
-    snprintf(path, length, "%s.phase.gz", prefix);
-    int fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0600);
-    free(path); if (fd < 0) ph_die("index open (refusing overwrite)");
-    gzFile out = gzdopen(fd, "wb1"); if (!out) { close(fd); ph_die("gzip writer"); }
-    gzbuffer(out, 1u << 20);
-    uint64_t header[10] = {PH_MAGIC, 1, PH_SEED, 20, 63, n, ph_observations, fold, 0, 0};
-    ph_write(out, header, sizeof(header)); ph_write(out, items, n * sizeof(*items));
-    if (gzclose(out) != Z_OK) ph_die("index close");
-    fprintf(stderr, "{\"phase_keys\":%zu,\"phase_observations\":%llu,\"phase_slots\":%zu,\"phase_entry_bytes\":16,\"minimum_word_quality\":20}\n",
-            n, (unsigned long long)ph_observations, ph_slots);
-    free(items);
-    fprintf(stderr, "{\"phase_profile\":true,\"convert_seconds\":%.9f,\"sort_seconds\":%.9f,\"write_seconds\":%.9f}\n",
-            converted-stage_start, sorted-converted, ph_seconds()-sorted);
+/* Standard concatenated gzip members: the released gzread reader and the
+   ordinary gzip utility see exactly the same uncompressed bytes. */
+#ifdef PH_LIBDEFLATE
+#include <libdeflate.h>
+#endif
+typedef struct {
+    gzFile gz;FILE *raw;size_t avail,used,bound;unsigned char *buf,*dst;
+#ifdef PH_LIBDEFLATE
+    struct libdeflate_compressor *compressor;
+#endif
+} ph_writer;
+static void ph_drain(ph_writer *w){
+    if(!w->used)return;
+#ifdef PH_LIBDEFLATE
+    size_t z=libdeflate_gzip_compress(w->compressor,w->buf,w->used,w->dst,w->bound);
+    if(!z||fwrite(w->dst,1,z,w->raw)!=z)ph_die("gzip member write");
+#else
+    ph_write(w->gz,w->buf,w->used);
+#endif
+    w->used=0;
 }
+static void ph_put(ph_writer *w,const void *data,size_t size){
+    const unsigned char *p=data;
+    while(size){
+        size_t n=size<w->avail-w->used?size:w->avail-w->used;
+        memcpy(w->buf+w->used,p,n);p+=n;w->used+=n;size-=n;if(w->used==w->avail)ph_drain(w);
+    }
+}
+static void ph_finish(const char *prefix,unsigned fold){
+    size_t n=0,max=0;
+    for(size_t i=0;i<PH_NBUCKET;i++){
+        ph_bin *b=ph_bins+i;ph_flush_bin(b);n+=b->used;if(b->used>max)max=b->used;
+    }
+    if(n!=ph_used)ph_die("packed record count");
+    ph_entry *items=max?malloc(max*sizeof(*items)):NULL;
+    if(max&&!items)ph_die("packed sort allocation");
+    size_t len=strlen(prefix)+16;char *p=malloc(len);if(!p)ph_die("path allocation");
+    snprintf(p,len,"%s.phase.gz",prefix);int fd=open(p,O_CREAT|O_EXCL|O_WRONLY,0600);free(p);
+    if(fd<0)ph_die("phase open");
+    ph_writer w={.avail=1u<<20};w.buf=malloc(w.avail);if(!w.buf)ph_die("phase buffer");
+#ifdef PH_LIBDEFLATE
+    w.compressor=libdeflate_alloc_compressor(1);if(!w.compressor)ph_die("compressor");
+    w.bound=libdeflate_gzip_compress_bound(w.compressor,w.avail);w.dst=malloc(w.bound);
+    w.raw=fdopen(fd,"wb");if(!w.raw||!w.dst)ph_die("compressed output");
+#else
+    w.gz=gzdopen(fd,"wb1");if(!w.gz)ph_die("gzip output");gzbuffer(w.gz,1u<<20);
+#endif
+    uint64_t h[10]={PH_MAGIC,1,PH_SEED,20,63,n,ph_observations,fold,0,0};ph_put(&w,h,sizeof h);
+    for(size_t i=0;i<PH_NBUCKET;i++){
+        ph_bin *b=ph_bins+i;size_t m=0;
+        for(size_t j=0;j<b->size;j++)if(b->words[j]){
+            uint64_t word=b->words[j],key=((uint64_t)i<<PH_SUFFIX)|(word&PH_MASK);
+            uint32_t count=word>>PH_SUFFIX;if(count==PH_NBUCKET-1)count+=ph_extra(key,0);
+            items[m++]=(ph_entry){key,count,0};
+        }
+        free(b->words);if(m!=b->used)ph_die("packed bin count");
+        if(m>1)radix_sort_phase_records(items,items+m);if(m)ph_put(&w,items,m*sizeof(*items));
+    }
+    ph_drain(&w);
+#ifdef PH_LIBDEFLATE
+    if(fclose(w.raw))ph_die("phase close");libdeflate_free_compressor(w.compressor);free(w.dst);
+#else
+    if(gzclose(w.gz)!=Z_OK)ph_die("phase close");
+#endif
+    free(w.buf);free(items);free(ph_ov);
+    fprintf(stderr,"{\"packed_phase_keys\":%zu,\"observations\":%llu,\"overflow_keys\":%zu}\n",n,(unsigned long long)ph_observations,ph_ou);
+}
+
 #endif

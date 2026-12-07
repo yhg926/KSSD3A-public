@@ -2,12 +2,13 @@
 
 ## Build
 
-The tested platform is Linux with GCC, OpenMP, GNU Make, and zlib headers.
+The native build uses Linux, GCC/G++ with C++17 and OpenMP, GNU Make,
+zlib and OpenSSL development libraries, and Boost headers.
 Python 3 is needed for the tutorial checks and tests, not ordinary CLI use.
 On Debian/Ubuntu, install the build/test prerequisites:
 
 ```bash
-sudo apt-get install build-essential zlib1g-dev python3
+sudo apt-get install build-essential zlib1g-dev libssl-dev libboost-dev python3
 make -j2
 bin/kssd3a --version
 bin/kssd3a doctor

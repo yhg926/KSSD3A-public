@@ -6,7 +6,7 @@
 enum { FL_R=64, FL_BITS=32, FL_PAGE=512 };
 typedef uint64_t fl_count[2][5][FL_BITS];
 typedef struct {
-    uint64_t ctx, read;
+    uint64_t ctx;uint32_t read,uniform;
     uint64_t first[2][3];
     uint32_t pos, n, index, repeats;
 } fl_record;
@@ -92,26 +92,87 @@ static void fl_begin(const char *seq,size_t length) {
         fl_valid[k]|=m;if(b&1)fl_b0[k]|=m;if(b&2)fl_b1[k]|=m;
     }
 }
-static void fl_observe(uint64_t ctx,uint32_t pos,int forward,int tie) {
-    if(tie){++fl_ties;return;}
-    fl_record *r=fl_lookup(ctx);uint64_t masks[2][3];
+static uint64_t fl_spread(uint64_t);
+/* While votes are unanimous at each position, a depth and one allele suffice.
+   A new allele expands the exact state once. Read-local rollback is still exact. */
+#include "uniform_pool.h"
+static uint64_t u_promoted,u_emitted;
+static void u_vote(uint32_t ix,const uint64_t m[2][3],int subtract){
+    unsigned width=uc_bits(ix);uint64_t *p=uc_pointer(ix);
+    for(unsigned side=0;side<2;side++)
+        fw_count_mask(p+side*width,width,m[side][2],subtract);
+}
+static void u_expand(fl_record *r){
+    unsigned kind=uc_kind(r->index),width=uc_bits(r->index);
+    uint64_t *in=uc_pointer(r->index);
+    uint32_t dst=fw_allocate(kind);uint64_t *p=fw_pointer(dst);
+    for(unsigned s=0;s<2;s++){
+        uint64_t a=r->first[s][0],b=r->first[s][1];
+        uint64_t allele[]={~a&~b,a&~b,~a&b,a&b,UINT64_MAX};
+        for(unsigned j=0;j<5;j++)for(unsigned k=0;k<width;k++)
+            p[(5*s+j)*width+k]=in[s*width+k]&allele[j];
+    }
+    uc_release(r->index);r->index=dst;r->uniform=0;++u_promoted;
+}
+static void u_add(fl_record *r,const uint64_t m[2][3]){
+    if(!r->index){r->index=uc_allocate(0);r->uniform=1;++fl_repeated;u_vote(r->index,r->first,0);}
+    if(r->uniform){
+        uint64_t conflict=0;
+        for(unsigned s=0;s<2;s++){
+            uint64_t *ref=r->first[s],old=ref[2],valid=m[s][2];
+            conflict|=old&valid&((ref[0]^m[s][0])|(ref[1]^m[s][1]));
+            uint64_t novel=valid&~old;
+            ref[0]=(ref[0]&~novel)|(m[s][0]&novel);
+            ref[1]=(ref[1]&~novel)|(m[s][1]&novel);
+            ref[2]|=valid;
+        }
+        if(!conflict){
+            r->index=uc_reserve(r->index,(uint64_t)r->n+1);u_vote(r->index,m,0);return;
+        }
+        u_expand(r);
+    }
+    r->index=fw_reserve(r->index,(uint64_t)r->n+1);fw_accumulate(r->index,m,0);
+}
+static void u_emit(fl_output *v,const fl_record *r){
+    unsigned w=uc_bits(r->index);const uint64_t *p=uc_pointer(r->index);
+    for(unsigned s=0;s<2;s++){
+        uint64_t mask=0;for(unsigned j=2;j<w;j++)mask|=p[s*w+j];
+        uint64_t a=r->first[s][0]&mask,b=r->first[s][1]&mask;
+        v->call[s]=v->depth[s]=mask;
+        v->bases[s][0]=fl_spread(a)|(fl_spread(b)<<1);
+        v->bases[s][1]=fl_spread(a>>32)|(fl_spread(b>>32)<<1);
+    }
+    ++u_emitted;
+}
+static void u_destroy(void){
+    uint64_t bytes=0;for(unsigned k=0;k<4;k++){
+        bytes+=uc_pools[k].npages*UC_PAGE*UC_BLOCKS*(4u<<k)*8;
+        for(size_t j=0;j<uc_pools[k].npages;j++)free(uc_pools[k].pages[j]);
+        free(uc_pools[k].pages);
+    }
+    fprintf(stderr,"{\"uniform_pool_bytes\":%llu,\"expanded_mixed\":%llu,\"emitted_uniform\":%llu}\n",
+            (unsigned long long)bytes,(unsigned long long)u_promoted,(unsigned long long)u_emitted);
+}
+
+static void fl_vote_record(fl_record *r,uint32_t pos,int forward) {
+    uint64_t masks[2][3];
     if(r->read==fl_read_id){
         if(r->pos&UINT32_C(0x80000000))return;
         fl_masks(r->pos&UINT32_C(0x3fffffff),!!(r->pos&UINT32_C(0x40000000)),masks);
         if(!r->n)fl_fail("flank rollback count invariant");
-        if(r->index)fw_accumulate(r->index,masks,1);
+        if(r->index){if(r->uniform)u_vote(r->index,masks,1);else fw_accumulate(r->index,masks,1);}
         --r->n;r->pos|=UINT32_C(0x80000000);
         if(r->repeats==UINT32_MAX)fl_fail("flank repeat count overflow");++r->repeats;++fl_repeat_reads;return;
     }
     r->read=fl_read_id;r->pos=pos|(forward?UINT32_C(0x40000000):0);fl_masks(pos,forward,masks);
     if(r->n==UINT32_MAX)fl_fail("flank read support overflow");
     if(!r->index && r->n==0)memcpy(r->first,masks,sizeof masks);
-    else {
-        if(!r->index){r->index=fl_allocate();fw_accumulate(r->index,r->first,0);}
-        r->index=fw_reserve(r->index,(uint64_t)r->n+1);
-        fw_accumulate(r->index,masks,0);
-    }
+    else u_add(r,masks);
     ++r->n;
+}
+static void fl_observe(uint64_t ctx,uint32_t pos,int forward,int tie) {
+    if(tie){++fl_ties;return;}
+    fl_vote_record(fl_lookup(ctx),pos,forward);
 }
 static void fl_add_shift(uint64_t outp[36],const uint64_t in[32],int shift) {
     uint64_t carry=0;

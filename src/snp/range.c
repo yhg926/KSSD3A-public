@@ -453,13 +453,10 @@ static bool histogram_bin_is_nb_like(const count_histogram_t *hist, size_t idx, 
            && observed_ratio <= expected_ratio * tolerance;
 }
 
-static reads_qc_range_t infer_reads_qc_count_range(const SortedKV_Arrays_t *kv, uint32_t min_count,
-                                                  reads_qc_smooth_result_t *smooth)
-{
-    reads_qc_range_t range = {0};
-    count_histogram_t hist = build_count_histogram(kv, min_count);
+static reads_qc_range_t from_bins(count_histogram_t hist,reads_qc_smooth_result_t *smooth){
+    reads_qc_range_t range={0};
     if (!hist.len) {
-        free_count_histogram(&hist);
+
         return range;
     }
 
@@ -495,7 +492,7 @@ static reads_qc_range_t infer_reads_qc_count_range(const SortedKV_Arrays_t *kv, 
     uint64_t mass = 0;
     long double mean = 0.0L, variance = 0.0L;
     if (!histogram_weighted_stats(&hist, fit_left, fit_right, &mass, &mean, &variance)) {
-        free_count_histogram(&hist);
+
         return range;
     }
 
@@ -542,10 +539,57 @@ static reads_qc_range_t infer_reads_qc_count_range(const SortedKV_Arrays_t *kv, 
         range.valid = smooth->status == QC_SMOOTH_PASS;
     }
 
-    free_count_histogram(&hist);
+
     return range;
 }
 
+
+static reads_qc_range_t infer_reads_qc_count_range(const SortedKV_Arrays_t *kv, uint32_t min_count,
+                                                  reads_qc_smooth_result_t *smooth)
+{
+    count_histogram_t h=build_count_histogram(kv,min_count);
+    reads_qc_range_t r=from_bins(h,smooth);free_count_histogram(&h);return r;
+}
+/* One library per helper process; only rare counts above 65535 need a list. */
+static uint64_t hf[65536],hn;
+static uint32_t *hi;
+static size_t ih,cap_hi;
+void bin_add(uint32_t n) {
+    if(n<2)return;
+    ++hn;
+    if(n<65536){++hf[n];return;}
+    if(ih==cap_hi){
+        cap_hi=cap_hi?2*cap_hi:16;
+        uint32_t *p=realloc(hi,cap_hi*sizeof(*hi));if(!p)err(2,"high coverage allocation");hi=p;
+    }
+    hi[ih++]=n;
+}
+void bin_headers(uint32_t qc[8],uint32_t gh[8]){
+    size_t bins=0;for(size_t i=2;i<65536;i++)bins+=hf[i]!=0;
+    radix_sort_u32_inplace(hi,ih);
+    for(size_t i=0;i<ih;i++)bins+=!i||hi[i]!=hi[i-1];
+    count_histogram_t h={.len=bins,.total=hn};
+    if(bins){
+        h.counts=malloc(bins*sizeof(*h.counts));h.freqs=calloc(bins,sizeof(*h.freqs));
+        if(!h.counts||!h.freqs)err(2,"QC bin allocation");
+    }
+    size_t k=0;
+    for(unsigned i=2;i<65536;i++)if(hf[i]){h.counts[k]=i;h.freqs[k++]=hf[i];}
+    for(size_t i=0;i<ih;i++){
+        if(!i||hi[i]!=hi[i-1])h.counts[k++]=hi[i];
+        ++h.freqs[k-1];
+    }
+    if(k!=bins)abort();
+    for(int cond=0;cond<=1;cond++){
+        reads_qc_smooth_result_t smooth={0};
+        reads_qc_range_t r=from_bins(h,cond?&smooth:NULL);
+        uint32_t floor=cond?1:2;
+        uint32_t row[]={UINT32_C(0x434e5331),cond?2u:1u,4,90,r.valid?1u:2u,0,
+                        r.valid&&r.lower>floor?r.lower:floor,r.valid?r.upper:0};
+        memcpy(cond?qc:gh,row,sizeof row);
+    }
+    free_count_histogram(&h);free(hi);hi=NULL;ih=cap_hi=hn=0;memset(hf,0,sizeof hf);
+}
 
 /* The input holds counts of distinct retained keys, not raw read positions. */
 static void evidence_range(uint32_t *counts, size_t n, uint32_t header[8], bool conditional)

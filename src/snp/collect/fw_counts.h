@@ -14,20 +14,20 @@ typedef struct {
     uint32_t allocated, available;
     uint64_t live, reused;
 } fw_pool;
-static fw_pool fw_pools[3];
-static uint64_t fw_promotions[2];
+static fw_pool fw_pools[4];
+static uint64_t fw_promotions[3];
 static void fw_fail(const char *message){fprintf(stderr,"adaptive flanks: %s\n",message);exit(2);}
 static unsigned fw_kind(uint32_t index){return index>>FW_INDEX_BITS;}
-static unsigned fw_bits(uint32_t index){return 8u<<fw_kind(index);}
+static unsigned fw_bits(uint32_t index){return 4u<<fw_kind(index);}
 static uint64_t *fw_pointer(uint32_t index){
     unsigned kind=fw_kind(index);uint32_t slot=index&FW_INDEX_MASK;
-    if(kind>=3 || !slot || slot>fw_pools[kind].allocated)fw_fail("invalid counter reference");
-    --slot;size_t stride=FW_BLOCKS*(8u<<kind);
+    if(kind>=4 || !slot || slot>fw_pools[kind].allocated)fw_fail("invalid counter reference");
+    --slot;size_t stride=FW_BLOCKS*(4u<<kind);
     return fw_pools[kind].pages[slot/FW_PAGE]+(slot%FW_PAGE)*stride;
 }
 static uint32_t fw_allocate(unsigned kind){
-    if(kind>=3)fw_fail("invalid width");
-    fw_pool *pool=&fw_pools[kind];size_t stride=FW_BLOCKS*(8u<<kind);
+    if(kind>=4)fw_fail("invalid width");
+    fw_pool *pool=&fw_pools[kind];size_t stride=FW_BLOCKS*(4u<<kind);
     uint32_t slot;
     if(pool->available){
         slot=pool->available;
@@ -55,10 +55,10 @@ static void fw_release(uint32_t index){
 static uint32_t fw_reserve(uint32_t index,uint64_t support){
     if(support>UINT32_MAX)fw_fail("support overflow");
     unsigned kind=fw_kind(index);(void)fw_pointer(index);
-    while(support>((UINT64_C(1)<<(8u<<kind))-1)){
-        if(kind>=2)fw_fail("counter width overflow");
+    while(support>((UINT64_C(1)<<(4u<<kind))-1)){
+        if(kind>=3)fw_fail("counter width overflow");
         uint32_t next=fw_allocate(kind+1);uint64_t *a=fw_pointer(index),*b=fw_pointer(next);
-        unsigned bits=8u<<kind;
+        unsigned bits=4u<<kind;
         for(unsigned block=0;block<FW_BLOCKS;block++)memcpy(b+block*2*bits,a+block*bits,bits*8);
         fw_release(index);fw_promotions[kind]++;index=next;kind++;
     }
@@ -84,14 +84,13 @@ static void fw_expand(uint32_t index,uint64_t out[2][5][32]){
         memcpy(out[side][base],p+(side*5+base)*bits,bits*8);
 }
 static size_t fw_allocated_bytes(void){
-    size_t n=0;for(unsigned kind=0;kind<3;kind++)n+=fw_pools[kind].npages*FW_PAGE*FW_BLOCKS*(8u<<kind)*8;return n;
+    size_t n=0;for(unsigned kind=0;kind<4;kind++)n+=fw_pools[kind].npages*FW_PAGE*FW_BLOCKS*(4u<<kind)*8;return n;
 }
 static void fw_destroy(void){
-    fprintf(stderr,"{\"adaptive_flank_bytes\":%zu,\"live_8bit\":%llu,\"live_16bit\":%llu,\"live_32bit\":%llu,\"promote_8_16\":%llu,\"promote_16_32\":%llu,\"reused_small_slots\":%llu}\n",
+    fprintf(stderr,"{\"compact_flank_bytes\":%zu,\"live4\":%llu,\"live8\":%llu,\"live16\":%llu,\"live32\":%llu}\n",
         fw_allocated_bytes(),(unsigned long long)fw_pools[0].live,(unsigned long long)fw_pools[1].live,
-        (unsigned long long)fw_pools[2].live,(unsigned long long)fw_promotions[0],
-        (unsigned long long)fw_promotions[1],(unsigned long long)(fw_pools[0].reused+fw_pools[1].reused));
-    for(unsigned kind=0;kind<3;kind++){
+        (unsigned long long)fw_pools[2].live,(unsigned long long)fw_pools[3].live);
+    for(unsigned kind=0;kind<4;kind++){
         for(size_t j=0;j<fw_pools[kind].npages;j++)free(fw_pools[kind].pages[j]);
         free(fw_pools[kind].pages);memset(&fw_pools[kind],0,sizeof(fw_pool));
     }

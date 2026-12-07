@@ -1,9 +1,9 @@
-# KSSD3A User Manual
+# KSSD3A command and option reference
 
-This is the native CLI reference for KSSD3A. Start with the
-[ten-minute tutorial](quickstart.md) or choose a task in the
-[workflow guide](workflows.md). This file is the canonical manual in the
-mother repository and is exported unchanged to the public repository.
+For step-by-step instructions, start with the [user manual organized by analysis
+goal](workflows.md). For a runnable example with bundled data, use the
+[quickstart](quickstart.md). This reference covers individual options and
+specialized workflows.
 
 For exact option spelling in a specific build, the built-in help remains the
 most direct reference:
@@ -63,7 +63,7 @@ or repeated analyses.
 ## 2. Installation And Build
 
 The tested build path is Linux with GCC (OpenMP), a C++17 compiler, GNU Make,
-and the zlib and Boost development headers. Python 3 is needed for
+OpenSSL and zlib development libraries, and Boost headers. Python 3 is needed for
 tests/tutorial checks, not normal CLI use. Install with `make install` to
 include native SNP helpers; copying only `bin/kssd3a` omits these helpers.
 Bash completion requires Bash 4 or newer. See [quickstart](quickstart.md).
@@ -338,8 +338,10 @@ Useful options:
 | Option | Meaning |
 | --- | --- |
 | `-n, --LstKmerOcrs INT` | Minimum k-mer count in FASTQ input. |
+| `-Q, --min-quality INT` | Minimum Phred+33 base quality throughout each FASTQ k-mer window (0..93; default 0 disables). |
 | `--npercentile P` | Weighted lower-tail count percentile among k-mers passing `-n`. |
 | `--readsQC` | Infer and apply a count range for read QC. |
+| `--readsQC-ordered` | Enable readsQC, applying the lower bound, removing conflicting contexts, then applying the upper bound. Opt-in. |
 | `--sketchQC` | Apply stored QC ranges to an existing abundance sketch. |
 
 Example:
@@ -348,6 +350,63 @@ Example:
 kssd3a sketch --readsQC -f8 -p8 \
   -o qc_reads reads/*.fastq.gz
 ```
+
+Ordered read QC is an alternative filtering order, implemented in native C:
+
+```bash
+kssd3a sketch --readsQC-ordered -T -f4 -A --asone \
+  -o ordered_reads R1.fastq.gz R2.fastq.gz
+```
+
+It infers the same object-count bounds once from the original count histogram.
+First, objects below the effective lower bound are removed. Next, every context
+with more than one remaining object is removed. Finally, objects above the
+upper bound are removed. A high-count object therefore cannot be removed early
+and leave a conflicting alternative looking unambiguous. This is not QC on
+the summed abundance of a context, and does not select a majority object.
+
+`--readsQC` alone retains its original behavior (both count bounds before
+conflict removal). Ordered QC can reduce spurious differences, but can also
+discard genuine variation; it is not a universal accuracy improvement or a
+new SNP estimator. It does not change ANI formulas or the sketch pattern.
+
+`--readsQC-ordered` implies `--readsQC`; `-A` is optional and only retains
+abundances in the output. Existing `-n` and `--npercentile` rules still apply.
+If a nonempty input has insufficient counts to infer a range, the existing
+lower-count fallback is used, with conflict removal and no inferred upper bound.
+The chosen order is logged and recorded by flag value `4` (`0x4`) in `lcofiles.qc`, without
+changing the sidecar layout. This option is for raw-input sketching, not
+`--sketchQC`, indexing, deduplication, or sketch maintenance. It cannot be used
+with `--conflict`, `--position`, or `--splitmfa`. It is not automatically enabled
+by `ani --qraw`, the Python wrapper, or browser/WASM sketching. Pre-sketch reads
+with this option before using them in ANI comparisons.
+
+Base-quality filtering is independent of count-based QC:
+
+```bash
+kssd3a sketch --min-quality 20 --readsQC-ordered -f4 -A --asone \
+  -o quality_reads R1.fastq.gz R2.fastq.gz
+```
+
+With `--min-quality 20`, a window is counted only when **every base in its full
+span**, including context and object positions, has Phred+33 quality at least
+20. A low-quality base breaks the window; flanking sequence is not joined.
+Quality filtering happens before abundance counting, `-n`, inferred QC bounds,
+and conflict removal. This is neither mean read quality nor a coverage cutoff.
+No bases or reads are corrected, and FASTA inputs (no qualities) are unchanged.
+
+The default `--min-quality 0` preserves existing behavior. Quality-enabled
+sketching supports plain/gzipped FASTQ, wrapped FASTQ, stdin, `--pipecmd`, paired
+`--asone` inputs, `--separate`, and `--position` with original coordinates.
+Malformed FASTQ or invalid Phred+33 bytes cause an error. Input must already use
+Phred+33; legacy Phred+64 encoding cannot be reliably detected automatically.
+The option cannot refilter saved sketches and is rejected with maintenance or
+inspection modes and `--splitmfa`; raw-input `--dedup -o` remains supported.
+It is not enabled by `ani --qraw`, the Python wrapper, or browser/WASM sketching.
+Sketch the reads first, then use that sketch for comparisons. Keep the exact
+creation command for provenance: the quality threshold is not encoded in the
+sketch format or hash identity. Choose the threshold for the input's quality
+encoding and calibration; enabling it adds quality-scanning work.
 
 ### 5.3 Abundance Sketching
 
@@ -686,14 +745,14 @@ kssd3a sketch -f8 -p8 -o ref_sketches refs/*.fasta
 kssd3a sketch --conflict -f8 -p8 -o read_qry_sketches reads/*.fastq.gz
 
 kssd3a ani -r ref_sketches --qraw read_qry_sketches \
-  -f0.2 -n0.9 -p8 -o reads_to_assembly.tsv
+  --afcut 0.2 --anicut 0.9 -p8 -o reads_to_assembly.tsv
 ```
 
 One-step direct raw query:
 
 ```bash
 kssd3a ani -r ref_sketches --qraw reads.fastq.gz \
-  -f0.2 -n0.9 -p8 -o reads_to_assembly.tsv
+  --afcut 0.2 --anicut 0.9 -p8 -o reads_to_assembly.tsv
 ```
 
 `--qraw` keeps query conflicts by default for direct sequence input and uses
@@ -727,7 +786,7 @@ index first:
 ```bash
 kssd3a sketch -i ref_sketches
 kssd3a ani -r ref_sketches --qraw read_qry_sketches --unique-ctx \
-  -f0.2 -n0.95 -p8 -o adaptive_matches.tsv
+  --afcut 0.2 --anicut 0.95 -p8 -o adaptive_matches.tsv
 ```
 
 Direct FASTA/FASTQ queries through `--qraw` are also supported. No Python,
@@ -784,7 +843,7 @@ kssd3a sketch -f8 -p8 -o read_ref_sketches read_samples/*.fastq.gz
 kssd3a sketch -f8 -p8 -o assembly_qry_sketches assemblies/*.fna
 
 kssd3a ani -r read_ref_sketches -q assembly_qry_sketches \
-  -f0 -n0 -p8 -o assembly_to_reads.tsv
+  --afcut 0 --anicut 0 -p8 -o assembly_to_reads.tsv
 ```
 
 For raw-read ANI semantics, orient reads as query and assemblies as reference
@@ -798,17 +857,43 @@ kssd3a sketch -f8 -p8 -o ref_read_sketches ref_reads/*.fastq.gz
 kssd3a sketch --conflict -f8 -p8 -o qry_read_sketches query_reads/*.fastq.gz
 
 kssd3a ani -r ref_read_sketches --qraw qry_read_sketches \
-  -f0.2 -n0.9 -p8 -o reads_to_reads.tsv
+  --afcut 0.2 --anicut 0.9 -p8 -o reads_to_reads.tsv
 ```
 
 You can also use direct sequence input for a single query:
 
 ```bash
 kssd3a ani -r ref_read_sketches --qraw query_reads.fastq.gz \
-  -f0.2 -n0.9 -p8 -o reads_to_reads.tsv
+  --afcut 0.2 --anicut 0.9 -p8 -o reads_to_reads.tsv
 ```
 
 #### Estimating SNP Differences From Reads (Experimental)
+
+Choose the sketch by what must remain available at comparison time:
+
+| Sketch option | When to use it |
+| --- | --- |
+| `--snp-quick` | Reuse each sample sketch across pairs and keep the original FASTQs accessible. Some comparisons reopen the reads. |
+| `--snp-cache` | Compare later without the FASTQs. Both inputs must be caches of the same fold. |
+| `--snp-evidence` | Keep both an ordinary sketch and the earlier SNP evidence format in the same output directory. |
+
+Quick and cache take FASTQ files, a new output directory and an optional fold
+or `--asone`; they do not accept ordinary count or quality filters.
+No assembled reference is required. In the following example, `-r` identifies
+the first read sample, not a reference genome:
+
+```bash
+kssd3a sketch --snp-quick -f4 -o A.sketch A.fastq.gz
+kssd3a sketch --snp-quick -f4 -o B.sketch B.fastq.gz
+kssd3a ani --estimate-snps -r A.sketch -q B.sketch -o pair_snps.tsv
+```
+
+In ordinary `ani`, use `--afcut` for the minimum alignment fraction and
+`--DimRdcFold` for sampling sequence inputs. Only in SNP mode does `ani -f`
+set the sampling fold. For ordinary `ani`, the old `-c/--control` and
+`-g/--glist` switches are rejected: they never suppressed duplicates or wrote
+a grouping file. To review possible duplicates without changing a sketch, use
+`kssd3a matrix --format dedup-plan --cut DIST SKETCH`.
 
 For a single pair, compare FASTQ files directly. For repeated comparisons,
 save the evidence for each sample once. These paths use the same estimator.
@@ -832,11 +917,44 @@ number of differences, not a list of called loci. On the global route,
 base-equivalents, and `snp_distance` is the SNP count divided by that
 length. With retained context counts A and B and intersection C, the
 length is 2^fold x A x B / C. It is not the number of aligned or callable
-genome positions. On local and phase routes a SNP count can be available
-without a matched length; the rate is then `NA`. No shared evidence
-does not mean zero differences. `co_distance` instead reports the fraction
+genome positions. On local and phase routes, the comparable length is the
+SNP estimate plus the number of distinct comparable agreeing sketch sites.
+The same `ani --estimate-snps` command prints `snp_identity_proxy` as
+`1 - snp_distance` when the distance is in [0, 1]. This is a sketch-site
+identity on these routes, not whole-genome ANI. Without agreeing sites the
+count can still be reported, but the site distance and identity are `NA`.
+This also applies when using two `--snp-quick` sketches: keep their original
+reads accessible, and no separate calculation is needed.
+`co_distance` instead reports the fraction
 of shared global contexts with differing objects; `co_ani_proxy` is its
 complement, not a validated whole-genome ANI.
+
+**Portable SNP cache (experimental).** To compare many saved samples without
+ever reopening their original reads, use the same commands for either sampling
+fold. Use the same fold for every sample in one comparison:
+
+```bash
+kssd3a sketch --snp-cache -f4 --asone -o A.cache A_R1.fq.gz A_R2.fq.gz
+kssd3a sketch --snp-cache -f4 --asone -o B.cache B_R1.fq.gz B_R2.fq.gz
+kssd3a ani --estimate-snps -r A.cache -q B.cache
+```
+
+Replace both `-f4` arguments with `-f0` for unsampled contexts. The cache reads
+regular FASTQ files twice during construction: first for quality-weighted
+consensus, then for flank votes at eligible anchors and for phase evidence.
+Samples flagged for local comparison are repaired at sketch time. Other samples
+do not need repair for global or phase comparisons. If a local partner needs
+their repaired flanks, `ani` derives those from the saved sketch and atomically
+saves them under `local/` for later pairs. On read-only media it uses temporary
+space instead. No comparison reopens FASTQ files. Do not mix a cache with
+a quick, ordinary, or legacy evidence sketch. This is not an ordinary ANI sketch.
+
+Both folds apply the same sampling-adjusted routing rule and the same global,
+local-anchor, and phase estimators. The observed evidence and therefore the
+route can differ after sampling. The local estimate can differ from the legacy
+unsampled estimator. Its rate describes comparable sketch sites, not
+whole-genome ANI. Caching may increase preparation time, memory and disk use;
+it is not the default for single pairs.
 
 ### 6.5 Positional Auto ANI
 
@@ -844,13 +962,13 @@ When `-r`, `-q`, and `--qraw` are omitted, the first positional input is the
 reference and the later inputs are queries:
 
 ```bash
-kssd3a ani -f0 -n0 -o pair.tsv ref.fasta query1.fasta query2.fasta
+kssd3a ani --afcut 0 --anicut 0 -o pair.tsv ref.fasta query1.fasta query2.fasta
 ```
 
 `--pair` is accepted for compatibility but is optional:
 
 ```bash
-kssd3a ani --pair -f0 -n0 -o pair.tsv ref.fasta query.fasta
+kssd3a ani --pair --afcut 0 --anicut 0 -o pair.tsv ref.fasta query.fasta
 ```
 
 ### 6.6 List-Based Auto ANI
@@ -863,7 +981,7 @@ find queries -name '*.fastq.gz' | sort > qrys.list
 
 kssd3a ani --DimRdcFold 8 \
   --reflist refs.list --qrylist qrys.list \
-  -f0 -n0 -p16 -o list_ani.tsv
+  --afcut 0 --anicut 0 -p16 -o list_ani.tsv
 ```
 
 If any input in auto ANI is already a sketch, direct sequence inputs are
@@ -884,7 +1002,7 @@ Use `--pipecmd` when each input path needs conversion:
 
 ```bash
 kssd3a ani --conflict --pipecmd 'samtools fastq {}' \
-  -f0.2 -n0.9 -o bam_vs_ref.tsv \
+  --afcut 0.2 --anicut 0.9 -o bam_vs_ref.tsv \
   ref_sketches reads.bam
 ```
 
@@ -910,7 +1028,7 @@ Use permissive filters for exploratory output:
 
 ```bash
 kssd3a ani -r ref_sketches -q qry_sketches \
-  -f0 -n0 -t0 -o all_hits.tsv
+  --afcut 0 --anicut 0 -t0 -o all_hits.tsv
 ```
 
 Select metrics:
@@ -1511,7 +1629,7 @@ Raw-read semantics:
 
 ```bash
 kssd3a ani -r public_ref --qraw reads.fastq.gz \
-  -f0.2 -n0.9 -N10 -o reads_raw.tsv
+  --afcut 0.2 --anicut 0.9 -N10 -o reads_raw.tsv
 ```
 
 ### 11.3 Add New Samples To A Reference Sketch
@@ -1631,7 +1749,7 @@ KSSD3A_FORCE_REF_INDEX=1 kssd3a ani ...
 Relax filters:
 
 ```bash
-kssd3a ani -r ref_sketches -q qry_sketches -f0 -n0 -t0 -o debug.tsv
+kssd3a ani -r ref_sketches -q qry_sketches --afcut 0 --anicut 0 -t0 -o debug.tsv
 ```
 
 Then inspect `XnY_ctx`, ANI, and alignment fractions.

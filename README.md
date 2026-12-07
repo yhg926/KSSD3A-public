@@ -5,15 +5,15 @@ distance matrices, and representative selection from assemblies or reads.
 
 ## Start Here
 
+- [User manual: choose an analysis and interpret the output](docs/workflows.md)
 - [Quickstart with bundled example data](docs/quickstart.md)
-- [Choose a workflow](docs/workflows.md)
-- [Full CLI manual](docs/kssd3a_user_manual.md)
+- [Detailed command and option reference](docs/kssd3a_user_manual.md)
 - [Release notes](CHANGELOG.md)
 
 ## Build And Try
 
-The tested build is Linux with GCC/OpenMP, a C++17 compiler, GNU Make, zlib
-development headers and Boost headers (Debian/Ubuntu: `libboost-dev`).
+The Linux build uses GCC/G++ with C++17 and OpenMP, GNU Make, zlib and
+OpenSSL development libraries, and Boost headers. See the [quickstart](docs/quickstart.md#build).
 Python 3 is needed for the tests and tutorial checks. Use `make install` to
 install both the CLI and its native SNP helpers.
 
@@ -70,8 +70,8 @@ at least 5% of full reference contexts; otherwise it retains full-context ANI.
 See the manual's "Adaptive Unique-Context ANI" section for assumptions and
 diagnostics. Existing defaults are unchanged.
 
-For distance matrices, reviewed dedup plans, coverage, and experimental
-placement, see the [workflow guide](docs/workflows.md). Use `ani` or `matrix`
+For worked examples of ANI, SNP counts, coverage and representative selection,
+see the [user manual](docs/workflows.md). Use `ani` or `matrix`
 for current sketches; `dist` expects legacy-format files.
 
 ## Help, Tests, And Provenance

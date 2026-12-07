@@ -21,7 +21,7 @@ static FILE *route_out(const char *prefix,const char *suffix){
     char *p=route_path(prefix,suffix);FILE *f=fopen(p,"wbx");free(p);if(!f)route_die("output open");return f;
 }
 static void route_write(FILE *f,const void *p,size_t bytes){if(fwrite(p,1,bytes,f)!=bytes)route_die("write");}
-void collected_route(const char *prefix,unsigned fold){
+static void save_route(const char *prefix,unsigned fold,int uniform){
     mapped k=route_map(prefix,".keys"),c=route_map(prefix,".totals"),q=route_map(prefix,".selector"),h=route_map(prefix,".coverage");
     size_t n=k.n/8;
     if(k.n%8 || c.n!=n*4 || q.n!=n*12 || h.n!=32)route_die("array sizes");
@@ -32,6 +32,10 @@ void collected_route(const char *prefix,unsigned fold){
     uint16_t *edges=calloc(SHADOW_CAP,sizeof(*edges));if(!obs||!pairs||!edges)route_die("workspace");
     int code=make_density_census(k.p,c.p,n?(float*)q.p+2:NULL,n,3,fold,header[4]==1,&result,obs,pairs,edges,&density);
     if(code){fprintf(stderr,"routing status=%d\n",code);exit(2);}
+    /* The density and its lower bound already account for sampling. Store
+       the actual decision consumed by ani, including insufficient evidence. */
+    if(uniform)
+        density.candidate_local=result.supported?0:!density.n?-1:density.score_lower>0.01;
     FILE *f=route_out(prefix,".probe");
     uint64_t ph[4]={UINT64_C(0x3150524f42454354),4,result.paired_contexts,20261130};
     route_write(f,ph,32);
@@ -44,3 +48,5 @@ void collected_route(const char *prefix,unsigned fold){
     free(obs);free(pairs);free(edges);
     mapped m[4]={k,c,q,h};for(unsigned i=0;i<4;i++)if(m[i].n)munmap(m[i].p,m[i].n);
 }
+void collected_route(const char *prefix,unsigned fold){save_route(prefix,fold,0);}
+void collected_cache_route(const char *prefix,unsigned fold){save_route(prefix,fold,1);}
