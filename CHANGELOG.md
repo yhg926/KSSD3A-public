@@ -1,6 +1,13 @@
 # Changelog
 
-## Unreleased
+## 3.3.0 (2026-12-08)
+
+- Stable source release for assembly ANI, read-to-reference ANI and read-to-read
+  ANI and SNP estimation. The analysis code and defaults are unchanged from
+  public commit `fa44423`.
+- Group sketch and ANI options by task and document common workflows. Reuse
+  per-sample SNP sketches at both supported folds with `sketch --snp-quick`
+  and `ani --estimate-snps`.
 
 - Speed up native SNP evidence collection and direct FASTQ comparisons without
   changing the estimator, the output columns, or the saved evidence format.
